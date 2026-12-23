@@ -6,6 +6,7 @@ import '../theme/app_colors.dart';
 import '../services/llm_service.dart';
 import '../services/model_manager.dart';
 import '../services/chat_storage_service.dart';
+import '../services/knowledge_service.dart';
 import '../services/local_api_server_service.dart';
 import '../services/wakelock_service.dart';
 import '../services/log_service.dart';
@@ -44,6 +45,10 @@ class _SplashScreenState extends State<SplashScreen> {
       setState(() => _status = 'Preparing AI engine...');
       log.info('Preparing AI engine...', source: 'Splash');
       await Get.find<LlmService>().init();
+
+      setState(() => _status = 'Opening knowledge library...');
+      log.info('Opening knowledge library...', source: 'Splash');
+      await Get.find<KnowledgeService>().init();
 
       setState(() => _status = 'Preparing local API...');
       log.info('Preparing local API...', source: 'Splash');

@@ -10,10 +10,12 @@ import '../services/attachment_fitter.dart';
 import '../services/attachment_reader.dart';
 import '../services/llm_service.dart';
 import '../services/chat_storage_service.dart';
+import '../services/knowledge_service.dart';
 
 class ChatController extends GetxController {
   final LlmService _llm = Get.find<LlmService>();
   final ChatStorageService _storage = Get.find<ChatStorageService>();
+  final KnowledgeService _knowledge = Get.find<KnowledgeService>();
 
   final chats = <ChatModel>[].obs;
   final activeChatId = RxnString();
@@ -141,7 +143,10 @@ class ChatController extends GetxController {
     _storage.saveChat(chat);
     chats.refresh();
 
-    final messages = chat.messages.where((m) => !m.isSystem).toList();
+    final earlierMessages = chat.messages
+        .where((m) => !m.isSystem && m != userMsg)
+        .map(_withoutPassages)
+        .toList();
     final chatSystemPrompt = chat.systemPrompt.isNotEmpty
         ? chat.systemPrompt
         : systemPrompt.value;
@@ -155,10 +160,15 @@ class ChatController extends GetxController {
     chats.refresh();
 
     try {
+      final contextSize = await _llm.getContextSize();
+      userMsg.attachments.addAll(
+        await _knowledge.findPassages(userMsg.content, contextSize),
+      );
+      final messages = [...earlierMessages, userMsg];
       await fitAttachments(
         messages,
         systemPrompt: chatSystemPrompt,
-        contextSize: await _llm.getContextSize(),
+        contextSize: contextSize,
         countTokens: _llm.countTokens,
       );
       chats.refresh();
@@ -196,6 +206,16 @@ class ChatController extends GetxController {
       chats.refresh();
     }
   }
+
+  /// Leaves out what was looked up for an earlier question, to save room.
+  MessageModel _withoutPassages(MessageModel message) => MessageModel(
+    role: message.role,
+    content: message.content,
+    attachments: [
+      for (final attachment in message.attachments)
+        if (!attachment.isPassage) attachment,
+    ],
+  );
 
   /// Stop current generation.
   void stopGeneration() {

@@ -2,7 +2,8 @@ import 'package:hive/hive.dart';
 
 part 'attachment_model.g.dart';
 
-/// A file attached to a chat message, stored as the text read from it.
+/// A file attached to a chat message, stored as the text read from it, or a
+/// passage that the app found for the message in the knowledge library.
 @HiveType(typeId: 3)
 class AttachmentModel extends HiveObject {
   @HiveField(0)
@@ -19,11 +20,16 @@ class AttachmentModel extends HiveObject {
   @HiveField(3)
   int usedLength;
 
+  /// Whether the app added this from the knowledge library.
+  @HiveField(4, defaultValue: false)
+  final bool isPassage;
+
   AttachmentModel({
     required this.name,
     required this.text,
     int? fullLength,
     int? usedLength,
+    this.isPassage = false,
   }) : fullLength = fullLength ?? text.length,
        usedLength = usedLength ?? text.length;
 
@@ -38,6 +44,12 @@ class AttachmentModel extends HiveObject {
 
   /// The file as the model sees it.
   String toPrompt() {
+    if (isPassage) {
+      if (usedLength <= 0) return '';
+      return '--- Reference: $name ---\n'
+          '${text.substring(0, usedLength)}\n'
+          '--- End of reference ---';
+    }
     if (usedLength <= 0 && !isComplete) {
       return '[The file "$name" is attached, but there was no room for its '
           'text.]';

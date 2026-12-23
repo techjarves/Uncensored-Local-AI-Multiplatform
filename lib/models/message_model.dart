@@ -52,8 +52,8 @@ class MessageModel extends HiveObject {
       'role': role.name,
       'content': [
         for (final attachment in attachments) attachment.toPrompt(),
-        if (content.isNotEmpty) content,
-      ].join('\n\n'),
+        content,
+      ].where((part) => part.isNotEmpty).join('\n\n'),
     };
   }
 }
