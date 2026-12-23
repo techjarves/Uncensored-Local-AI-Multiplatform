@@ -24,6 +24,7 @@ class ModelController extends GetxController {
   final loadingStatusMsg = ''.obs;
   final loadingProgress = 0.0.obs; // 0.0 to 1.0
   final loadError = ''.obs;
+  int _loadRequest = 0; // The newest load; older ones leave the state alone
 
   List<AiModelInfo> get catalog => _manager.catalog;
   List<String> get downloadedModels => _manager.downloadedModels;
@@ -111,12 +112,9 @@ class ModelController extends GetxController {
   /// Load a model into the LLM engine.
   Future<void> loadModel(String filename) async {
     // If already loading something, cancel it first
-    if (isLoadingModel.value) {
-      cancelLoadModel();
-      // Small delay to let cancellation propagate
-      await Future.delayed(const Duration(milliseconds: 200));
-    }
+    if (isLoadingModel.value) cancelLoadModel();
 
+    final request = ++_loadRequest;
     loadingModelFilename.value = filename;
     isLoadingModel.value = true;
     loadingStatusMsg.value = 'Preparing...';
@@ -130,6 +128,7 @@ class ModelController extends GetxController {
       if (await file.exists()) {
         final sizeGb = (await file.length()) / (1024 * 1024 * 1024);
         final confirmed = await _confirmLargeModel(sizeGb);
+        if (request != _loadRequest) return;
         if (!confirmed) {
           cancelLoadModel();
           return;
@@ -138,14 +137,12 @@ class ModelController extends GetxController {
 
       await _llm.loadModel(path);
 
-      // Check if loading was cancelled
-      if (!_llm.isLoaded.value && loadingModelFilename.value == null) {
-        return; // Was cancelled
-      }
+      if (request != _loadRequest) return; // Was cancelled or replaced
 
       selectedModelFilename.value = filename;
       _storage.lastModelId = filename;
     } catch (e) {
+      if (request != _loadRequest) return;
       loadError.value = e.toString();
       LogService? log;
       try { log = Get.find<LogService>(); } catch (_) {}
@@ -156,15 +153,18 @@ class ModelController extends GetxController {
         snackPosition: SnackPosition.BOTTOM,
       );
     } finally {
-      isLoadingModel.value = false;
-      loadingStatusMsg.value = '';
-      loadingProgress.value = 0.0;
-      loadingModelFilename.value = null;
+      if (request == _loadRequest) {
+        isLoadingModel.value = false;
+        loadingStatusMsg.value = '';
+        loadingProgress.value = 0.0;
+        loadingModelFilename.value = null;
+      }
     }
   }
 
   /// Cancel an in-progress model load.
   void cancelLoadModel() {
+    _loadRequest++;
     _llm.cancelLoading();
     isLoadingModel.value = false;
     loadingStatusMsg.value = '';
