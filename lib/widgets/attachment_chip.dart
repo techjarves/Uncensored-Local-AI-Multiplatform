@@ -4,6 +4,8 @@ import '../models/attachment_model.dart';
 import '../theme/app_colors.dart';
 
 /// Shows an attached file, and a note when only a part of it was used.
+///
+/// Passages from the knowledge library open when they are tapped.
 class AttachmentChip extends StatelessWidget {
   final AttachmentModel attachment;
   final VoidCallback? onRemove;
@@ -15,7 +17,7 @@ class AttachmentChip extends StatelessWidget {
     // Before a file is sent, it is not known how much of it will be used.
     final isShortened = onRemove == null && !attachment.isComplete;
 
-    return Container(
+    final chip = Container(
       constraints: const BoxConstraints(maxWidth: 280),
       padding: EdgeInsets.fromLTRB(10, 6, onRemove == null ? 10 : 4, 6),
       decoration: BoxDecoration(
@@ -26,7 +28,13 @@ class AttachmentChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.description_outlined, size: 16, color: context.textM),
+          Icon(
+            attachment.isPassage
+                ? Icons.menu_book_rounded
+                : Icons.description_outlined,
+            size: 16,
+            color: context.textM,
+          ),
           const SizedBox(width: 8),
           Flexible(
             child: Column(
@@ -59,6 +67,28 @@ class AttachmentChip extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
             ),
+        ],
+      ),
+    );
+    if (!attachment.isPassage) return chip;
+    return InkWell(
+      onTap: () => _showPassage(context),
+      borderRadius: BorderRadius.circular(8),
+      child: chip,
+    );
+  }
+
+  void _showPassage(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(attachment.name, style: const TextStyle(fontSize: 15)),
+        content: SingleChildScrollView(child: SelectableText(attachment.text)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
         ],
       ),
     );
