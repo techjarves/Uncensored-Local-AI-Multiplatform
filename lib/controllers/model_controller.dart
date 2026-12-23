@@ -163,6 +163,35 @@ class ModelController extends GetxController {
     }
   }
 
+  /// If the app closed while loading a model last time, returns what to tell
+  /// the user and switches a GPU setting back to CPU.
+  String? recoverFromInterruptedLoad() {
+    final filename = _storage.modelBeingLoaded;
+    if (filename.isEmpty) return null;
+    _storage.setModelBeingLoaded('');
+
+    final name = getModelInfo(filename)?.name ?? filename;
+    final usedGpu = _storage.backendType != 'cpu';
+    if (usedGpu) {
+      _storage.backendType = 'cpu';
+      _storage.gpuLayers = 0;
+    }
+    try {
+      Get.find<LogService>().warn(
+        'The app closed while loading $filename',
+        source: 'Model',
+      );
+    } catch (_) {}
+
+    final advice = usedGpu
+        ? 'The GPU may not support this model, so the app now uses the CPU. '
+              'You can change this in Settings.\n\n'
+              'If it happens again, try a smaller model.'
+        : 'This usually means the device ran out of memory. '
+              'Close other apps or try a smaller model.';
+    return 'The app closed while it was loading $name. $advice';
+  }
+
   /// Cancel an in-progress model load.
   void cancelLoadModel() {
     _llm.cancelLoading();

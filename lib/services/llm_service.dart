@@ -180,7 +180,14 @@ class LlmService extends GetxService {
 
       log?.info('Backend=$parsedBackend, GPU layers=$userGpuLayers, ctx=$contextSize, threads=${Platform.numberOfProcessors > 4 ? 4 : 0}', source: 'LLM');
 
-      await _engine!.loadModel(path, modelParams: params);
+      // Running out of memory or a GPU driver fault closes the app without an
+      // error, so leave a note that explains it at the next start.
+      await storage.setModelBeingLoaded(filename);
+      try {
+        await _engine!.loadModel(path, modelParams: params);
+      } finally {
+        await storage.setModelBeingLoaded('');
+      }
       progressTimer.cancel();
 
       if (_loadingCancelled) {

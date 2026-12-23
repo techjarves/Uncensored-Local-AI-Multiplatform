@@ -41,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _scrollController.addListener(_handleChatScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _explainLoadCrash());
   }
 
   @override
@@ -49,6 +50,24 @@ class _HomeScreenState extends State<HomeScreen> {
     _scrollController.dispose();
     _msgController.dispose();
     super.dispose();
+  }
+
+  void _explainLoadCrash() {
+    final message = _modelCtrl.recoverFromInterruptedLoad();
+    if (message == null || !mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Model Not Loaded'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _handleChatScroll() {
