@@ -107,4 +107,10 @@ class ChatStorageService extends GetxService {
       _settingsBox.get('backend_type', defaultValue: 'cpu') as String;
 
   set backendType(String value) => _settingsBox.put('backend_type', value);
+
+  /// Context length in tokens, or 0 to choose one for the device.
+  int get contextLength =>
+      (_settingsBox.get('context_length', defaultValue: 0) as num).toInt();
+
+  set contextLength(int value) => _settingsBox.put('context_length', value);
 }
