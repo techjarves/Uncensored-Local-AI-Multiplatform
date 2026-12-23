@@ -57,6 +57,7 @@ No API keys. No subscriptions. No content restrictions. Your conversations never
 | **Cross-Platform** | One codebase for Android, iOS, Windows, macOS, and Linux |
 | **Local OpenAI API** | Built-in HTTP server compatible with any OpenAI-standard client |
 | **Model Library** | Download, import, and manage GGUF models directly in the app |
+| **File Attachments** | Attach notes, code, and PDFs to a chat. Files are read on the device |
 | **Chat History** | Persistent conversation history stored locally via Hive |
 | **Live Metrics** | Real-time tokens/sec and loading progress tracking |
 

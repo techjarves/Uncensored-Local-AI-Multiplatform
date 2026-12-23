@@ -6,6 +6,7 @@ import '../controllers/chat_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../services/llm_service.dart';
+import '../widgets/attachment_chip.dart';
 import '../widgets/chat_sidebar.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/typing_indicator.dart';
@@ -79,7 +80,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _send() {
     final text = _msgController.text.trim();
-    if (text.isEmpty) return;
+    if (_chatCtrl.isReadingAttachments.value) return;
+    if (text.isEmpty && _chatCtrl.pendingAttachments.isEmpty) return;
 
     if (_chatCtrl.activeChat == null) {
       _chatCtrl.newChat();
@@ -1054,51 +1056,102 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Text field
-            Expanded(
-              child: TextField(
-                controller: _msgController,
-                maxLines: 5,
-                minLines: 1,
-                textInputAction: TextInputAction.newline,
-                style: TextStyle(
-                  fontSize: 15,
-                  color: context.text,
-                  height: 1.4,
-                ),
-                decoration: InputDecoration(
-                  hintText: 'Ask anything...',
-                  hintStyle: TextStyle(color: context.textD),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.fromLTRB(24, 14, 8, 14),
-                ),
-                onSubmitted: (_) => _send(),
-              ),
-            ),
-
-            // Send / Stop
-            Padding(
-              padding: const EdgeInsets.only(right: 8, bottom: 6),
-              child: Obx(
-                () => _chatCtrl.isGenerating.value
-                    ? _circleButton(
-                        icon: Icons.stop_rounded,
-                        color: AppColors.red,
-                        onTap: _chatCtrl.stopGeneration,
-                        tooltip: 'Stop',
-                      )
-                    : _circleButton(
-                        icon: Icons.arrow_upward_rounded,
-                        color: AppColors.accent,
-                        onTap: _send,
-                        tooltip: 'Send',
+            Obx(() {
+              final attachments = _chatCtrl.pendingAttachments.toList();
+              if (attachments.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final attachment in attachments)
+                      AttachmentChip(
+                        attachment: attachment,
+                        onRemove: () => _chatCtrl.removeAttachment(attachment),
                       ),
-              ),
+                  ],
+                ),
+              );
+            }),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                // Attach files
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, bottom: 4),
+                  child: Obx(
+                    () => IconButton(
+                      icon: _chatCtrl.isReadingAttachments.value
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              Icons.attach_file_rounded,
+                              size: 20,
+                              color: context.textM,
+                            ),
+                      onPressed: _chatCtrl.isReadingAttachments.value
+                          ? null
+                          : _chatCtrl.pickAttachments,
+                      tooltip: 'Attach files',
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 40,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Text field
+                Expanded(
+                  child: TextField(
+                    controller: _msgController,
+                    maxLines: 5,
+                    minLines: 1,
+                    textInputAction: TextInputAction.newline,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: context.text,
+                      height: 1.4,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: 'Ask anything...',
+                      hintStyle: TextStyle(color: context.textD),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.fromLTRB(8, 14, 8, 14),
+                    ),
+                    onSubmitted: (_) => _send(),
+                  ),
+                ),
+
+                // Send / Stop
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 6),
+                  child: Obx(
+                    () => _chatCtrl.isGenerating.value
+                        ? _circleButton(
+                            icon: Icons.stop_rounded,
+                            color: AppColors.red,
+                            onTap: _chatCtrl.stopGeneration,
+                            tooltip: 'Stop',
+                          )
+                        : _circleButton(
+                            icon: Icons.arrow_upward_rounded,
+                            color: AppColors.accent,
+                            onTap: _send,
+                            tooltip: 'Send',
+                          ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
