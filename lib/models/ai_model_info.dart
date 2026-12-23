@@ -2,7 +2,8 @@
 enum ModelPurpose {
   chat('Chat'),
   coding('Coding'),
-  languages('Languages');
+  languages('Languages'),
+  security('Security');
 
   final String title;
   const ModelPurpose(this.title);
