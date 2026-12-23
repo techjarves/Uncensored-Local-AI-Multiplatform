@@ -26,6 +26,7 @@ dependencies:
   # ── File System ─────────────────────────────────────────────────
   path_provider: ^2.1.5            # App documents / downloads dir
   path: ^1.9.1                     # Path string utilities
+  ffi: ^2.1.4                      # Native calls that read the device's memory
   file_picker: ^8.1.7              # Cross-platform file/folder picker
 
   # ── UI Helpers ───────────────────────────────────────────────────

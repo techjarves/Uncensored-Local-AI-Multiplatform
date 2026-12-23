@@ -116,6 +116,14 @@ class ModelCard extends StatelessWidget {
                         style: TextStyle(fontSize: 12, color: context.textM)),
                   ],
                 ),
+                if (model.purposes.isNotEmpty)
+                  _detail(
+                    context,
+                    Icons.star_outline_rounded,
+                    model.purposes.map((purpose) => purpose.title).join(', '),
+                  ),
+                if (model.license.isNotEmpty)
+                  _detail(context, Icons.description_outlined, model.license),
                 if (isDownloaded && !isCurrentlyDownloading)
                   const Row(
                     mainAxisSize: MainAxisSize.min,
@@ -148,6 +156,17 @@ class ModelCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _detail(BuildContext context, IconData icon, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: context.textD),
+        const SizedBox(width: 4),
+        Text(text, style: TextStyle(fontSize: 12, color: context.textM)),
+      ],
     );
   }
 
