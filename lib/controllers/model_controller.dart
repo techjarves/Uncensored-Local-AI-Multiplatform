@@ -295,12 +295,17 @@ class ModelController extends GetxController {
 
         loadingModelFilename.value = name;
         isImportingModel.value = true;
-        loadingStatusMsg.value = 'Moving to models folder...';
+        loadingStatusMsg.value = 'Adding to models folder...';
         loadingProgress.value = 0.0;
 
         if (file.path != null) {
-          // Instant move (rename) instead of slow stream copy
-          await _manager.moveModel(file.path!, name);
+          // Moves the picker's temporary copy on mobile, copies on desktop
+          await _manager.importPickedFile(
+            file.path!,
+            name,
+            onProgress: (p) => loadingProgress.value = p,
+            checkCancelled: () => !isImportingModel.value,
+          );
         } else if (file.readStream != null) {
           // Stream if path is somehow null
           await _manager.importModelFromStream(

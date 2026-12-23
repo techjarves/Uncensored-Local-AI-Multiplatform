@@ -321,50 +321,68 @@ class ModelManager extends GetxService {
     }
   }
 
+  /// Import a file the user chose in the file picker.
+  ///
+  /// On Android and iOS the picker returns a temporary copy, so it can be
+  /// moved. On desktop it returns the path of the user's own file, which has
+  /// to stay where it is, so that file is copied instead.
+  Future<void> importPickedFile(
+    String sourcePath,
+    String filename, {
+    bool? isTemporaryCopy,
+    Function(double)? onProgress,
+    bool Function()? checkCancelled,
+  }) {
+    if (isTemporaryCopy ?? (Platform.isAndroid || Platform.isIOS)) {
+      return moveModel(sourcePath, filename);
+    }
+    return importModel(
+      sourcePath,
+      onProgress: onProgress,
+      checkCancelled: checkCancelled,
+    );
+  }
+
   /// Import a model file from external path with progress tracking.
+  ///
+  /// The source file is never changed. Data goes to a `.part` file first, so a
+  /// cancelled or failed copy cannot leave a broken model behind or damage a
+  /// model that is already in the library.
   Future<void> importModel(String sourcePath, {Function(double)? onProgress, bool Function()? checkCancelled}) async {
     final filename = p.basename(sourcePath);
     final destPath = p.join(_modelsDir, filename);
 
-    if (sourcePath != destPath) {
+    if (!p.equals(sourcePath, destPath)) {
       final sourceFile = File(sourcePath);
-      final destFile = File(destPath);
-      
+      final partFile = File('$destPath.import.part');
+
       final totalBytes = await sourceFile.length();
       if (totalBytes == 0) return;
 
-      final sourceStream = sourceFile.openRead();
-      final sink = destFile.openWrite();
-
+      final sink = partFile.openWrite();
       int copiedBytes = 0;
-      bool wasCancelled = false;
+      bool completed = false;
 
       try {
-        final mappedStream = sourceStream.map((chunk) {
-          if (checkCancelled?.call() == true) {
-            throw const FormatException('CANCELLED');
-          }
+        await for (final chunk in sourceFile.openRead()) {
+          if (checkCancelled?.call() == true) break;
+          sink.add(chunk);
+          // Wait for the disk so a large model is not buffered in memory.
+          await sink.flush();
           copiedBytes += chunk.length;
           onProgress?.call(copiedBytes / totalBytes);
-          return chunk;
-        });
-        await sink.addStream(mappedStream);
-      } on FormatException catch (e) {
-        if (e.message == 'CANCELLED') {
-          wasCancelled = true;
-        } else {
-          rethrow;
         }
-      } finally {
-        await sink.flush();
         await sink.close();
-      }
-
-      if (wasCancelled) {
-        if (await destFile.exists()) {
-          await destFile.delete();
+        if (checkCancelled?.call() == true) return;
+        await partFile.rename(destPath);
+        completed = true;
+      } finally {
+        if (!completed) {
+          try {
+            await sink.close();
+          } catch (_) {}
+          if (await partFile.exists()) await partFile.delete();
         }
-        return;
       }
     }
 
