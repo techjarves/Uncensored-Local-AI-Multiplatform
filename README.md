@@ -115,10 +115,18 @@ If you encounter issues on desktop, please [open an issue](https://github.com/te
 
 ## Recommended Models
 
-| Model | Size | Best For | Type |
-|-------|------|----------|------|
-| **Gemma 2 2B** | ~1.6 GB | Low-RAM phones, fast replies | Standard |
-| **Gemma 4 E4B Heretic** | ~5.3 GB | High-quality, fully uncensored | Uncensored |
+The **Models** tab reads how much memory your device has and suggests a model for chat, coding, languages and security.
+
+| Memory | Chat | Coding | Languages | Security |
+|--------|------|--------|-----------|----------|
+| 4 GB | Gemma 2 2B (1.6 GB) | Qwen2.5 Coder 1.5B (1.12 GB) | | |
+| 6 GB | Qwen3 4B 2507 (2.5 GB) | Qwen2.5 Coder 1.5B (1.12 GB) | Gemma 4 E2B Heretic (3.43 GB) | Qwen3 4B 2507 (2.5 GB) |
+| 8 GB | Gemma 4 E4B Heretic (5.34 GB) | Qwen2.5 Coder 7B (4.68 GB) | Gemma 4 E4B Heretic (5.34 GB) | Gemma 4 E4B Heretic (5.34 GB) |
+| 16 GB | Gemma 4 E4B Heretic (5.34 GB) | Qwen2.5 Coder 14B (8.99 GB) | Gemma 4 E4B Heretic (5.34 GB) | Gemma 4 E4B Heretic (5.34 GB) |
+| 24 GB | Gemma 4 26B A4B Heretic (16.8 GB) | Qwen2.5 Coder 14B (8.99 GB) | Gemma 4 26B A4B Heretic (16.8 GB) | Gemma 4 E4B Heretic (5.34 GB) |
+| 32 GB | Gemma 4 26B A4B Heretic (16.8 GB) | Qwen3 Coder 30B A3B (18.56 GB) | Gemma 4 26B A4B Heretic (16.8 GB) | Gemma 4 E4B Heretic (5.34 GB) |
+
+All of these are uncensored. Phones get smaller suggestions, because they may close apps that use most of the memory.
 
 > Models are downloaded directly inside the app from the **Models** tab. No manual setup needed.
 

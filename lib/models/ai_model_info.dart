@@ -1,3 +1,14 @@
+/// What a catalog model is best at.
+enum ModelPurpose {
+  chat('Chat'),
+  coding('Coding'),
+  languages('Languages'),
+  security('Security');
+
+  final String title;
+  const ModelPurpose(this.title);
+}
+
 /// Represents a downloadable/loadable AI model from the catalog.
 class AiModelInfo {
   final String id;
@@ -10,6 +21,8 @@ class AiModelInfo {
   final String badge;        // RECOMMENDED, HERETIC, etc.
   final String systemPrompt;
   final bool recommended;
+  final List<ModelPurpose> purposes;
+  final String license;
 
   const AiModelInfo({
     required this.id,
@@ -22,6 +35,8 @@ class AiModelInfo {
     required this.badge,
     required this.systemPrompt,
     this.recommended = false,
+    this.purposes = const [],
+    this.license = '',
   });
 
   factory AiModelInfo.fromJson(Map<String, dynamic> json) {
@@ -36,6 +51,11 @@ class AiModelInfo {
       badge: json['badge'] as String? ?? '',
       systemPrompt: json['systemPrompt'] as String? ?? '',
       recommended: json['recommended'] as bool? ?? false,
+      purposes: [
+        for (final name in json['purposes'] as List? ?? const [])
+          ...ModelPurpose.values.where((purpose) => purpose.name == name),
+      ],
+      license: json['license'] as String? ?? '',
     );
   }
 
@@ -50,6 +70,8 @@ class AiModelInfo {
         'badge': badge,
         'systemPrompt': systemPrompt,
         'recommended': recommended,
+        'purposes': [for (final purpose in purposes) purpose.name],
+        'license': license,
       };
 
   bool get isUncensored => label == 'UNCENSORED';
