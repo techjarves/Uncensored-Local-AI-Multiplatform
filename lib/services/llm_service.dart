@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import 'wakelock_service.dart';
 import 'chat_storage_service.dart';
+import 'gguf_metadata.dart';
 import 'log_service.dart';
 
 /// Wraps llamadart's LlamaEngine for model loading, generation, and lifecycle.
@@ -20,6 +21,33 @@ class LlmService extends GetxService {
   final tokensPerSecond = 0.0.obs;
   final lastGenerationTokens = 0.obs;
   final lastGenerationSpeed = 0.0.obs;
+
+  /// Context length of the loaded model in tokens, or 0 when none is loaded.
+  final contextTokens = 0.obs;
+
+  /// The setting the loaded model was loaded with, where 0 means automatic.
+  final loadedContextSetting = 0.obs;
+
+  /// Context lengths offered in the settings.
+  static const contextLengthOptions = [2048, 4096, 8192, 16384, 32768];
+
+  /// Prompt tokens processed at once. llamadart uses the whole context when
+  /// this is not set, which makes memory use grow quickly with long contexts.
+  static const _batchSize = 512;
+
+  /// Context length used when the user has not chosen one.
+  static int get automaticContextLength =>
+      Platform.isAndroid || Platform.isIOS ? 2048 : 4096;
+
+  /// Resolves the [requested] context length, where 0 means automatic, without
+  /// going past what the model was trained for ([modelLimit]).
+  static int resolveContextLength(int requested, {int? modelLimit}) {
+    final length = requested > 0 ? requested : automaticContextLength;
+    if (modelLimit != null && modelLimit > 0 && modelLimit < length) {
+      return modelLimit;
+    }
+    return length;
+  }
 
   // ── Loading progress tracking ──────────────────────────────
   final isLoadingModel = false.obs;
@@ -147,13 +175,13 @@ class LlmService extends GetxService {
         return;
       }
 
-      // Use smaller context on Android to prevent OOM kills.
-      // Desktop can handle 2048, but Android devices with limited RAM
-      // need 1024 to avoid the Low Memory Killer (LMK).
-      final contextSize = Platform.isAndroid ? 1024 : 2048;
-
       // Map the string backend to GpuBackend enum
       final storage = Get.find<ChatStorageService>();
+      final contextSetting = storage.contextLength;
+      final contextSize = resolveContextLength(
+        contextSetting,
+        modelLimit: await readGgufContextLength(path),
+      );
       GpuBackend parsedBackend;
       switch (storage.backendType) {
         case 'vulkan':
@@ -172,6 +200,8 @@ class LlmService extends GetxService {
       // Optimize threads: 4 for both generation and batch processing to keep memory stable.
       final params = ModelParams(
         contextSize: contextSize,
+        batchSize: _batchSize,
+        microBatchSize: _batchSize,
         gpuLayers: userGpuLayers, 
         preferredBackend: parsedBackend,
         numberOfThreads: Platform.numberOfProcessors > 4 ? 4 : 0, 
@@ -194,6 +224,8 @@ class LlmService extends GetxService {
       loadingStatusMsg.value = 'Ready!';
       isLoaded.value = true;
       loadedModelPath.value = path;
+      contextTokens.value = contextSize;
+      loadedContextSetting.value = contextSetting;
       log?.info('Model loaded successfully: $filename', source: 'LLM');
 
       // Enable wake lock for inference on mobile (keeps app from being killed)
@@ -208,13 +240,21 @@ class LlmService extends GetxService {
       await _fullTeardown();
       log?.error('Model load failed: $e', source: 'LLM');
 
+      if (e.toString().contains('Failed to create context')) {
+        throw Exception(
+          'Not enough memory for this context length. '
+          'Choose a shorter one in Settings.',
+        );
+      }
+
       // Provide a clearer error message for common Android failures
       if (Platform.isAndroid) {
         final errStr = e.toString().toLowerCase();
         if (errStr.contains('memory') || errStr.contains('alloc')) {
           throw Exception(
             'Not enough RAM to load this model. '
-            'Try a smaller model (e.g. Gemma 2 2B at 1.6 GB).',
+            'Choose a shorter context length in Settings, or try a smaller '
+            'model (e.g. Gemma 2 2B at 1.6 GB).',
           );
         }
       }
@@ -417,6 +457,7 @@ class LlmService extends GetxService {
     _backend = null;
     isLoaded.value = false;
     loadedModelPath.value = '';
+    contextTokens.value = 0;
     tokensPerSecond.value = 0.0;
   }
 

@@ -6,6 +6,7 @@ import '../theme/app_colors.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../controllers/model_controller.dart';
+import '../services/llm_service.dart';
 import '../services/local_api_server_service.dart';
 import '../services/model_manager.dart';
 import '../services/background_optimizer_service.dart';
@@ -281,6 +282,19 @@ class _SettingsBody extends StatelessWidget {
               _sectionHeader(context, 'Hardware Configuration'),
               const SizedBox(height: 8),
               _HardwareSettingsCard(storage: storage),
+
+              const SizedBox(height: 28),
+
+              // ── Context Length ────────────────────────────
+              _sectionHeader(context, 'Context Length'),
+              const SizedBox(height: 8),
+              Text(
+                'How much of the conversation the model can use at once. '
+                'Longer contexts need more memory.',
+                style: TextStyle(fontSize: 12, color: context.textD),
+              ),
+              const SizedBox(height: 12),
+              _card(context, child: ContextLengthSetting(storage: storage)),
 
               const SizedBox(height: 28),
 
@@ -752,6 +766,101 @@ class _SettingsBody extends StatelessWidget {
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
+      ),
+    );
+  }
+}
+
+/// Lets the user choose the context length used the next time a model loads.
+class ContextLengthSetting extends StatefulWidget {
+  final ChatStorageService storage;
+
+  const ContextLengthSetting({super.key, required this.storage});
+
+  @override
+  State<ContextLengthSetting> createState() => _ContextLengthSettingState();
+}
+
+class _ContextLengthSettingState extends State<ContextLengthSetting> {
+  late int _selected = widget.storage.contextLength;
+
+  void _select(int value) {
+    setState(() => _selected = value);
+    widget.storage.contextLength = value;
+  }
+
+  Future<void> _reload() async {
+    final filename = Get.find<LlmService>().loadedModelFilename;
+    if (filename.isEmpty) return;
+    await Get.find<ModelController>().loadModel(filename);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final llm = Get.find<LlmService>();
+
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final value in [0, ...LlmService.contextLengthOptions])
+                ChoiceChip(
+                  label: Text(value == 0 ? 'Automatic' : '$value'),
+                  selected: _selected == value,
+                  onSelected: (_) => _select(value),
+                  showCheckmark: false,
+                  selectedColor: AppColors.accent,
+                  backgroundColor: context.bgInput,
+                  side: BorderSide(
+                    color: _selected == value
+                        ? AppColors.accent
+                        : context.border,
+                  ),
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    color: _selected == value ? Colors.white : context.text,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _selected == 0
+                ? 'Automatic uses ${LlmService.automaticContextLength} tokens '
+                      'on this device, or less if the model supports less.'
+                : '$_selected tokens, or less if the model supports less.',
+            style: TextStyle(color: context.textM, fontSize: 12),
+          ),
+          Obx(() {
+            final tokens = llm.contextTokens.value;
+            if (!llm.isLoaded.value || tokens == 0) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Loaded model is using $tokens tokens.',
+                      style: TextStyle(color: context.textD, fontSize: 12),
+                    ),
+                  ),
+                  if (_selected != llm.loadedContextSetting.value)
+                    TextButton(
+                      onPressed: llm.isGenerating.value ? null : _reload,
+                      child: const Text('Reload model'),
+                    ),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
