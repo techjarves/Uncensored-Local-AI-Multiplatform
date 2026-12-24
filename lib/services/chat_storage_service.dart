@@ -77,6 +77,14 @@ class ChatStorageService extends GetxService {
 
   set lastModelId(String value) => _settingsBox.put('last_model_id', value);
 
+  /// The model file being loaded, or empty. It is still set at the next start
+  /// if the app was closed while the engine was loading it.
+  String get modelBeingLoaded =>
+      _settingsBox.get('model_being_loaded', defaultValue: '') as String;
+
+  Future<void> setModelBeingLoaded(String filename) =>
+      _settingsBox.put('model_being_loaded', filename);
+
   bool get localApiServerEnabled =>
       _settingsBox.get('local_api_server_enabled', defaultValue: false) as bool;
 
