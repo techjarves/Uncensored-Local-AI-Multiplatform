@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -6,6 +8,8 @@ import '../theme/app_colors.dart';
 import '../controllers/model_controller.dart';
 import '../services/model_manager.dart';
 import '../models/ai_model_info.dart';
+import '../services/device_memory.dart';
+import '../services/model_suggestions.dart';
 import '../widgets/model_card.dart';
 
 class ModelLibraryScreen extends StatelessWidget {
@@ -36,6 +40,7 @@ class _ModelLibraryBody extends StatefulWidget {
 
 class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
   _Filter _filter = _Filter.all;
+  final double? _memoryGb = readDeviceMemoryGb();
 
   @override
   Widget build(BuildContext context) {
@@ -186,6 +191,26 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
                       .where((f) => !allCatalog.any((m) => m.filename == f))
                       .map((f) => _localFileCard(context, ctrl, f)),
                 ],
+
+                if (_filter == _Filter.all && _memoryGb != null)
+                  SuggestedModels(
+                    memoryGb: _memoryGb,
+                    suggestions: suggestModels(
+                      allCatalog,
+                      _memoryGb,
+                      isPhone: Platform.isAndroid || Platform.isIOS,
+                    ),
+                    isDownloaded: (model) =>
+                        downloaded.contains(model.filename),
+                    isBusy: (model) =>
+                        manager.isDownloading(model.filename) ||
+                        ctrl.loadingModelFilename.value == model.filename,
+                    isLoaded: (model) =>
+                        ctrl.isModelLoaded &&
+                        ctrl.selectedModelFilename.value == model.filename,
+                    onDownload: ctrl.downloadModel,
+                    onLoad: (model) => ctrl.loadModel(model.filename),
+                  ),
 
                 // ── Count ───────────────────────────────
                 _sectionTitle(
@@ -404,6 +429,97 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
         ],
       ),
     );
+  }
+}
+
+/// Lists the best model for each purpose that fits in the device's memory.
+class SuggestedModels extends StatelessWidget {
+  final double memoryGb;
+  final Map<ModelPurpose, AiModelInfo> suggestions;
+  final bool Function(AiModelInfo) isDownloaded;
+  final bool Function(AiModelInfo) isBusy;
+  final bool Function(AiModelInfo) isLoaded;
+  final void Function(AiModelInfo) onDownload;
+  final void Function(AiModelInfo) onLoad;
+
+  const SuggestedModels({
+    super.key,
+    required this.memoryGb,
+    required this.suggestions,
+    required this.isDownloaded,
+    required this.isBusy,
+    required this.isLoaded,
+    required this.onDownload,
+    required this.onLoad,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (suggestions.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+      decoration: BoxDecoration(
+        color: AppColors.accent.withValues(alpha: 0.06),
+        border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Suggested for this device (${memoryGb.round()} GB RAM)',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: context.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final MapEntry(key: purpose, value: model)
+              in suggestions.entries)
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        purpose.title,
+                        style: TextStyle(fontSize: 11, color: context.textM),
+                      ),
+                      Text(
+                        '${model.name} (${model.sizeGb} GB)',
+                        style: TextStyle(fontSize: 13, color: context.text),
+                      ),
+                    ],
+                  ),
+                ),
+                _action(model),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _action(AiModelInfo model) {
+    if (isBusy(model)) {
+      return const TextButton(onPressed: null, child: Text('Please wait'));
+    }
+    if (isLoaded(model)) {
+      return const TextButton(onPressed: null, child: Text('Active'));
+    }
+    return isDownloaded(model)
+        ? TextButton(
+            onPressed: () => onLoad(model),
+            child: const Text('Load'),
+          )
+        : TextButton(
+            onPressed: () => onDownload(model),
+            child: const Text('Download'),
+          );
   }
 }
 
