@@ -66,6 +66,12 @@ class ChatStorageService extends GetxService {
   set globalSystemPrompt(String value) =>
       _settingsBox.put('global_system_prompt', value);
 
+  /// Whether chats look for answers in the knowledge library.
+  bool get useKnowledge =>
+      _settingsBox.get('use_knowledge', defaultValue: true) as bool;
+
+  set useKnowledge(bool value) => _settingsBox.put('use_knowledge', value);
+
   double get defaultTemperature =>
       (_settingsBox.get('temperature', defaultValue: 0.7) as num).toDouble();
 

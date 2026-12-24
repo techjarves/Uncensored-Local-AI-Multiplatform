@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import '../theme/app_colors.dart';
 import '../models/message_model.dart';
 import '../services/llm_service.dart';
+import 'attachment_chip.dart';
 
 class ChatBubble extends StatelessWidget {
   final MessageModel message;
@@ -56,13 +57,31 @@ class ChatBubble extends StatelessWidget {
     if (isUser) {
       return Padding(
         padding: const EdgeInsets.only(top: 3),
-        child: Text(
-          message.content,
-          style: TextStyle(
-            fontSize: 15,
-            color: context.text,
-            height: 1.6,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message.attachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final attachment in message.attachments)
+                      AttachmentChip(attachment: attachment),
+                  ],
+                ),
+              ),
+            if (message.content.isNotEmpty)
+              Text(
+                message.content,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: context.text,
+                  height: 1.6,
+                ),
+              ),
+          ],
         ),
       );
     }
