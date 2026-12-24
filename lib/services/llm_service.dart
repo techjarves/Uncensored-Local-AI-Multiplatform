@@ -386,6 +386,16 @@ class LlmService extends GetxService {
     }
   }
 
+  /// Context length of the loaded model in tokens, or 0 when it is not known.
+  Future<int> getContextSize() async {
+    if (_engine == null || !isLoaded.value) return 0;
+    try {
+      return await _engine!.getContextSize();
+    } catch (_) {
+      return 0;
+    }
+  }
+
   Future<int> countTokens(String text) async {
     if (_engine == null || !isLoaded.value) return 0;
     try {
