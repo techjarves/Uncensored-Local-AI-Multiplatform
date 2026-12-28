@@ -43,7 +43,10 @@ class ChatModel extends HiveObject {
     if (title != 'New Chat') return;
     final firstUserMsg = messages.where((m) => m.isUser).firstOrNull;
     if (firstUserMsg != null) {
-      final raw = firstUserMsg.content.trim();
+      var raw = firstUserMsg.content.trim();
+      if (raw.isEmpty && firstUserMsg.attachments.isNotEmpty) {
+        raw = firstUserMsg.attachments.first.name;
+      }
       title = raw.length > 40 ? '${raw.substring(0, 40)}…' : raw;
     }
   }

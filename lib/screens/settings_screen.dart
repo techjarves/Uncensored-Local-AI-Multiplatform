@@ -277,6 +277,42 @@ class _SettingsBody extends StatelessWidget {
 
               const SizedBox(height: 28),
 
+              // ── Knowledge ─────────────────────────────────
+              _sectionHeader(context, 'Knowledge'),
+              const SizedBox(height: 8),
+              _card(
+                context,
+                child: ListTile(
+                  leading: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppColors.accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.menu_book_rounded,
+                        size: 18, color: AppColors.accent),
+                  ),
+                  title: Text(
+                    'Knowledge Library',
+                    style: TextStyle(color: context.text, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    'Documents the AI can look things up in',
+                    style: TextStyle(color: context.textD, fontSize: 12),
+                  ),
+                  trailing: Icon(Icons.arrow_forward_ios_rounded,
+                      size: 14, color: context.textD),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  onTap: () => Get.toNamed('/knowledge'),
+                ),
+              ),
+
+              const SizedBox(height: 28),
+
               // ── Hardware Configuration ──────────────────────────
               _sectionHeader(context, 'Hardware Configuration'),
               const SizedBox(height: 8),
