@@ -1,22 +1,32 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 /// Manages wake lock (screen stays on) and Android foreground service
-/// to prevent the OS from killing downloads and inference.
+/// using reference-counted holders so concurrent operations (downloads,
+/// inference, local API server) cannot prematurely kill each other's lock.
 class WakelockService extends GetxService {
   final isWakeLockActive = false.obs;
+  final Set<String> _holders = <String>{};
+  int _lastProgressUpdateMs = 0;
+  bool _initialized = false;
 
-  bool get _isMobile => Platform.isAndroid || Platform.isIOS;
+  bool get _isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  int get activeHolderCount => _holders.length;
+  Set<String> get activeHolders => Set.unmodifiable(_holders);
 
   Future<WakelockService> init() async {
+    if (_initialized) return this;
+    _initialized = true;
+
     if (_isMobile) {
       FlutterForegroundTask.init(
         androidNotificationOptions: AndroidNotificationOptions(
           channelId: 'portable_ai_foreground',
-          channelName: 'Uncensored Local AI',
+          channelName: 'OwnMind',
           channelDescription: 'Keeps downloads and AI inference running',
           channelImportance: NotificationChannelImportance.LOW,
           priority: NotificationPriority.LOW,
@@ -33,21 +43,32 @@ class WakelockService extends GetxService {
           allowWifiLock: true,
         ),
       );
-      
-      // Request notification permission for Android 13+
-      await FlutterForegroundTask.requestNotificationPermission();
+
+      // Request notification permission on Android 13+ only.
+      if (Platform.isAndroid) {
+        try {
+          await FlutterForegroundTask.requestNotificationPermission();
+        } catch (e) {
+          debugPrint('WakelockService notification permission error: $e');
+        }
+      }
     }
     return this;
   }
 
   /// Enable wake lock + foreground service for model download.
-  Future<void> enableForDownload({String modelName = 'model'}) async {
-    if (!_isMobile) return;
+  Future<void> enableForDownload({
+    String modelName = 'model',
+    String holder = 'download',
+  }) async {
+    final wasEmpty = _holders.isEmpty;
+    _holders.add(holder);
+    isWakeLockActive.value = true;
+
+    if (!_isMobile || !wasEmpty) return;
 
     try {
       await WakelockPlus.enable();
-      isWakeLockActive.value = true;
-
       await FlutterForegroundTask.startService(
         notificationTitle: 'Downloading $modelName',
         notificationText: 'Download in progress — keep the app open',
@@ -58,16 +79,20 @@ class WakelockService extends GetxService {
     }
   }
 
-  /// Update the foreground notification with download progress.
+  /// Update the foreground notification with download progress (throttled).
   Future<void> updateDownloadProgress({
     required String modelName,
     required double progress,
     String? speedText,
   }) async {
-    if (!_isMobile) return;
+    if (!_isMobile || _holders.isEmpty) return;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (progress < 1.0 && nowMs - _lastProgressUpdateMs < 500) return;
+    _lastProgressUpdateMs = nowMs;
 
     try {
-      final pct = (progress * 100).toInt();
+      final pct = (progress.clamp(0.0, 1.0) * 100).toInt();
       final speed = speedText != null ? ' • $speedText' : '';
       await FlutterForegroundTask.updateService(
         notificationTitle: 'Downloading $modelName — $pct%',
@@ -76,14 +101,19 @@ class WakelockService extends GetxService {
     } catch (_) {}
   }
 
-  /// Enable wake lock + foreground service for AI inference.
-  Future<void> enableForInference({String modelName = 'AI model'}) async {
-    if (!_isMobile) return;
+  /// Enable wake lock + foreground service for AI inference or API server.
+  Future<void> enableForInference({
+    String modelName = 'AI model',
+    String holder = 'inference',
+  }) async {
+    final wasEmpty = _holders.isEmpty;
+    _holders.add(holder);
+    isWakeLockActive.value = true;
+
+    if (!_isMobile || !wasEmpty) return;
 
     try {
       await WakelockPlus.enable();
-      isWakeLockActive.value = true;
-
       await FlutterForegroundTask.startService(
         notificationTitle: 'AI Model Active',
         notificationText: '$modelName is loaded and ready',
@@ -94,13 +124,28 @@ class WakelockService extends GetxService {
     }
   }
 
-  /// Disable wake lock and stop foreground service.
-  Future<void> disable() async {
+  /// Release a specific [holder]. Disables OS wake lock and foreground service
+  /// only when no active holders remain (or when [force] is true).
+  Future<void> disable({String? holder, bool force = false}) async {
+    if (force) {
+      _holders.clear();
+    } else if (holder != null) {
+      _holders.remove(holder);
+    } else {
+      // Legacy fallback when no holder specified: clear only if single/empty.
+      _holders.clear();
+    }
+
+    if (_holders.isNotEmpty) {
+      isWakeLockActive.value = true;
+      return;
+    }
+
+    isWakeLockActive.value = false;
     if (!_isMobile) return;
 
     try {
       await WakelockPlus.disable();
-      isWakeLockActive.value = false;
     } catch (_) {}
 
     try {
@@ -110,7 +155,7 @@ class WakelockService extends GetxService {
 
   @override
   void onClose() {
-    disable();
+    disable(force: true);
     super.onClose();
   }
 }

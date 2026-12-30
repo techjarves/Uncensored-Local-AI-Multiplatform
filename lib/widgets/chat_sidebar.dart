@@ -111,14 +111,18 @@ class ChatSidebar extends StatelessWidget {
                               ),
                             ),
                             // Delete button with confirmation
-                            SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: IconButton(
-                                onPressed: () => _confirmDelete(context, chat.id, chat.title),
-                                icon: Icon(Icons.close_rounded, size: 14, color: context.textD),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
+                            IconButton(
+                              tooltip: 'Delete chat',
+                              onPressed: () =>
+                                  _confirmDelete(context, chat.id, chat.title),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: context.textM,
+                              ),
+                              constraints: const BoxConstraints(
+                                minWidth: 40,
+                                minHeight: 40,
                               ),
                             ),
                           ],

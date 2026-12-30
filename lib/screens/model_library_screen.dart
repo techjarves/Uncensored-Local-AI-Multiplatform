@@ -63,6 +63,7 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
               children: [
                 if (widget.showBackButton)
                   IconButton(
+                    tooltip: 'Back',
                     icon: Icon(Icons.arrow_back_rounded, color: context.text),
                     onPressed: () => Get.back(),
                   ),
@@ -122,8 +123,8 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
                 filtered = allCatalog.where((m) => m.isCustom).toList();
                 break;
               case _Filter.all:
-              default:
                 filtered = allCatalog;
+                break;
             }
 
             // Always sort the active model to the top if it's in the filtered list
@@ -527,7 +528,7 @@ class _ImportButton extends StatelessWidget {
         width: 40,
         height: 40,
         decoration: BoxDecoration(
-          color: color.withOpacity(0.15),
+          color: color.withValues(alpha: 0.15),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(icon, color: color, size: 20),
@@ -563,7 +564,7 @@ class _ImportButton extends StatelessWidget {
                 labelText: 'Model Name',
                 labelStyle: TextStyle(color: context.textD, fontSize: 13),
                 hintText: 'e.g. Mistral 7B Uncensored',
-                hintStyle: TextStyle(color: context.textD.withOpacity(0.5)),
+                hintStyle: TextStyle(color: context.textD.withValues(alpha: 0.5)),
                 filled: true,
                 fillColor: context.bgInput,
                 border: OutlineInputBorder(
@@ -586,10 +587,10 @@ class _ImportButton extends StatelessWidget {
               style: TextStyle(color: context.text, fontSize: 14),
               maxLines: 2,
               decoration: InputDecoration(
-                labelText: 'Download URL',
+                labelText: 'Download URL (HTTPS)',
                 labelStyle: TextStyle(color: context.textD, fontSize: 13),
                 hintText: 'https://huggingface.co/.../model.gguf',
-                hintStyle: TextStyle(color: context.textD.withOpacity(0.5)),
+                hintStyle: TextStyle(color: context.textD.withValues(alpha: 0.5)),
                 filled: true,
                 fillColor: context.bgInput,
                 border: OutlineInputBorder(
@@ -614,7 +615,7 @@ class _ImportButton extends StatelessWidget {
             child: Text('Cancel', style: TextStyle(color: context.textD)),
           ),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               final name = nameCtrl.text.trim();
               final url = urlCtrl.text.trim();
               if (name.isEmpty || url.isEmpty) {
@@ -625,16 +626,24 @@ class _ImportButton extends StatelessWidget {
                 );
                 return;
               }
-              if (!url.startsWith('http')) {
+              if (!url.startsWith('https://')) {
                 Get.snackbar(
                   'Invalid URL',
-                  'URL must start with http:// or https://',
+                  'URL must start with https://',
                   snackPosition: SnackPosition.BOTTOM,
                 );
                 return;
               }
               Get.back();
-              ctrl.addCustomUrlModel(name: name, url: url);
+              try {
+                await ctrl.addCustomUrlModel(name: name, url: url);
+              } catch (e) {
+                Get.snackbar(
+                  'Invalid Model URL',
+                  e.toString(),
+                  snackPosition: SnackPosition.BOTTOM,
+                );
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accent,
@@ -650,6 +659,9 @@ class _ImportButton extends StatelessWidget {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      urlCtrl.dispose();
+    });
   }
 }

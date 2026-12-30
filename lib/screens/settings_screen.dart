@@ -1,12 +1,16 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../theme/app_colors.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../controllers/model_controller.dart';
 import '../services/local_api_server_service.dart';
+import '../services/llm_service.dart';
+import '../services/inference/inference_engine.dart';
 import '../services/model_manager.dart';
 import '../services/background_optimizer_service.dart';
 import '../services/chat_storage_service.dart';
@@ -63,6 +67,7 @@ class _SettingsBody extends StatelessWidget {
               children: [
                 if (showBackButton)
                   IconButton(
+                    tooltip: 'Back',
                     icon: Icon(Icons.arrow_back_rounded, color: context.text),
                     onPressed: () => Get.back(),
                   ),
@@ -166,42 +171,7 @@ class _SettingsBody extends StatelessWidget {
                 style: TextStyle(fontSize: 12, color: context.textD),
               ),
               const SizedBox(height: 12),
-              Obx(
-                () => TextField(
-                  controller:
-                      TextEditingController(text: chatCtrl.systemPrompt.value)
-                        ..selection = TextSelection.fromPosition(
-                          TextPosition(
-                            offset: chatCtrl.systemPrompt.value.length,
-                          ),
-                        ),
-                  maxLines: 4,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: context.text,
-                    height: 1.5,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'e.g. You are a helpful assistant...',
-                    hintStyle: TextStyle(color: context.textD),
-                    filled: true,
-                    fillColor: context.bgInput,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: context.border),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: context.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AppColors.accent),
-                    ),
-                  ),
-                  onChanged: (v) => chatCtrl.setGlobalSystemPrompt(v),
-                ),
-              ),
+              _GlobalSystemPromptField(chatCtrl: chatCtrl),
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerLeft,
@@ -281,6 +251,8 @@ class _SettingsBody extends StatelessWidget {
               _sectionHeader(context, 'Hardware Configuration'),
               const SizedBox(height: 8),
               _HardwareSettingsCard(storage: storage),
+              const SizedBox(height: 16),
+              _EdgeEngineSettingsCard(storage: storage),
 
               const SizedBox(height: 28),
 
@@ -391,47 +363,104 @@ class _SettingsBody extends StatelessWidget {
                             margin: const EdgeInsets.only(top: 4, bottom: 8),
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: AppColors.orange.withOpacity(0.1),
-                              border: Border.all(color: AppColors.orange.withOpacity(0.3)),
+                              color: AppColors.orange.withValues(alpha: 0.1),
+                              border: Border.all(
+                                color: AppColors.orange.withValues(alpha: 0.3),
+                              ),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Row(
                               children: [
-                                const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.orange),
+                                const Icon(Icons.warning_amber_rounded,
+                                    size: 16, color: AppColors.orange),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    'Anyone on your network can access your loaded model.',
-                                    style: TextStyle(fontSize: 11, color: context.text),
+                                    'External access binds 0.0.0.0 and requires Bearer token authentication.',
+                                    style: TextStyle(
+                                        fontSize: 11, color: context.text),
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                        SwitchListTile(
+                          title: Text(
+                            'Require API Key (Bearer Auth)',
+                            style: TextStyle(color: context.text, fontSize: 14),
+                          ),
+                          subtitle: Text(
+                            apiServer.allInterfaces.value
+                                ? 'Mandatory while external access is enabled'
+                                : 'Protect localhost requests with a token',
+                            style:
+                                TextStyle(color: context.textD, fontSize: 12),
+                          ),
+                          value: apiServer.isAuthRequired,
+                          onChanged: apiServer.allInterfaces.value
+                              ? null
+                              : (enabled) => apiServer.setAuthEnabled(enabled),
+                          activeThumbColor: AppColors.accent,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        if (apiServer.isAuthRequired) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  apiServer.authToken.value.isNotEmpty
+                                      ? apiServer.authToken.value
+                                      : '(generated on start)',
+                                  style: TextStyle(
+                                    color: context.textM,
+                                    fontFamily: 'monospace',
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Copy API token',
+                                icon: Icon(Icons.copy_rounded,
+                                    size: 16, color: context.textM),
+                                onPressed: () {
+                                  if (apiServer.authToken.value.isNotEmpty) {
+                                    Clipboard.setData(ClipboardData(
+                                      text: apiServer.authToken.value,
+                                    ));
+                                    Get.snackbar('Copied', 'API token copied.',
+                                        snackPosition: SnackPosition.BOTTOM);
+                                  }
+                                },
+                              ),
+                              IconButton(
+                                tooltip: 'Regenerate API token',
+                                icon: Icon(Icons.refresh_rounded,
+                                    size: 16, color: context.textM),
+                                onPressed: () {
+                                  apiServer.regenerateAuthToken();
+                                  Get.snackbar(
+                                    'Token Rotated',
+                                    'Previous API token is now invalid.',
+                                    snackPosition: SnackPosition.BOTTOM,
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         Row(
                           children: [
                             _statusChip(context, statusText, statusColor),
                             const SizedBox(width: 10),
                             Expanded(
-                              child: FutureBuilder<String?>(
-                                future: apiServer.allInterfaces.value
-                                    ? apiServer.getDeviceIp()
-                                    : Future.value(null),
-                                builder: (context, snapshot) {
-                                  String url = apiServer.baseUrl;
-                                  if (apiServer.allInterfaces.value && snapshot.hasData) {
-                                    url = 'http://${snapshot.data}:${apiServer.port.value}/v1';
-                                  }
-                                  return SelectableText(
-                                    url,
-                                    style: TextStyle(
-                                      color: context.text,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  );
-                                }
+                              child: SelectableText(
+                                apiServer.baseUrl,
+                                style: TextStyle(
+                                  color: context.text,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ],
@@ -444,8 +473,9 @@ class _SettingsBody extends StatelessWidget {
                           style: TextStyle(color: context.text, fontSize: 13),
                           decoration: InputDecoration(
                             labelText: 'Port',
-                            helperText:
-                                'Use API key "local" in clients that require one.',
+                            helperText: apiServer.isAuthRequired
+                                ? 'Send Authorization: Bearer <token> header.'
+                                : 'Loopback only (127.0.0.1). Auth optional.',
                             labelStyle: TextStyle(color: context.textM),
                             helperStyle: TextStyle(
                               color: context.textD,
@@ -596,13 +626,12 @@ class _SettingsBody extends StatelessWidget {
                           ),
                         ),
                         ElevatedButton(
-                          onPressed: () {
-                            chatCtrl.chats.clear();
-                            chatCtrl.activeChatId.value = null;
+                          onPressed: () async {
+                            await chatCtrl.deleteAllChats();
                             Get.back();
                             Get.snackbar(
                               'Done',
-                              'All chats deleted.',
+                              'All chats permanently deleted.',
                               snackPosition: SnackPosition.BOTTOM,
                             );
                           },
@@ -630,7 +659,7 @@ class _SettingsBody extends StatelessWidget {
               ),
 
               const SizedBox(height: 12),
-              
+
               OutlinedButton.icon(
                 icon: const Icon(Icons.cleaning_services_rounded, size: 18),
                 label: const Text(
@@ -648,28 +677,6 @@ class _SettingsBody extends StatelessWidget {
                 ),
               ),
 
-              const SizedBox(height: 40),
-
-              // ── About ─────────────────────────────────────
-              Center(
-                child: Column(
-                  children: [
-                    Text(
-                      'Uncensored Local AI v2.0.0',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: context.textM,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Powered by llamadart + llama.cpp',
-                      style: TextStyle(fontSize: 11, color: context.textD),
-                    ),
-                  ],
-                ),
-              ),
               const SizedBox(height: 28),
 
               // ── App Logs ──────────────────────────────────
@@ -693,7 +700,7 @@ class _SettingsBody extends StatelessWidget {
                     style: TextStyle(color: context.text, fontSize: 14),
                   ),
                   subtitle: Text(
-                    'View logs, errors & share with developers',
+                    'View logs, errors & share (paths redacted)',
                     style: TextStyle(color: context.textD, fontSize: 12),
                   ),
                   trailing: Icon(Icons.arrow_forward_ios_rounded,
@@ -707,6 +714,36 @@ class _SettingsBody extends StatelessWidget {
               ),
 
               const SizedBox(height: 32),
+
+              // ── About ─────────────────────────────────────
+              Center(
+                child: Column(
+                  children: [
+                    FutureBuilder<PackageInfo>(
+                      future: PackageInfo.fromPlatform(),
+                      builder: (context, snapshot) {
+                        final ver = snapshot.hasData
+                            ? 'v${snapshot.data!.version} (${snapshot.data!.buildNumber})'
+                            : 'v2.1.0';
+                        return Text(
+                          'OwnMind $ver',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: context.textM,
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Powered by llamadart + llama.cpp',
+                      style: TextStyle(fontSize: 11, color: context.textD),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
             ],
           ),
         ),
@@ -1044,3 +1081,377 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
   }
 }
 
+
+class _GlobalSystemPromptField extends StatefulWidget {
+  final ChatController chatCtrl;
+  const _GlobalSystemPromptField({required this.chatCtrl});
+
+  @override
+  State<_GlobalSystemPromptField> createState() =>
+      _GlobalSystemPromptFieldState();
+}
+
+class _GlobalSystemPromptFieldState extends State<_GlobalSystemPromptField> {
+  late final TextEditingController _controller;
+  late final Worker _worker;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller =
+        TextEditingController(text: widget.chatCtrl.globalSystemPrompt.value);
+    _worker = ever(widget.chatCtrl.globalSystemPrompt, (String value) {
+      if (_controller.text != value) {
+        _controller.value = TextEditingValue(
+          text: value,
+          selection: TextSelection.collapsed(offset: value.length),
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _worker.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: _controller,
+      maxLines: 4,
+      style: TextStyle(fontSize: 14, color: context.text, height: 1.5),
+      decoration: InputDecoration(
+        hintText: 'e.g. You are a helpful assistant...',
+        hintStyle: TextStyle(color: context.textD),
+        filled: true,
+        fillColor: context.bgInput,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: context.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: context.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: AppColors.accent),
+        ),
+      ),
+      onChanged: (v) => widget.chatCtrl.setGlobalSystemPrompt(v),
+    );
+  }
+}
+
+class _EdgeEngineSettingsCard extends StatefulWidget {
+  final ChatStorageService storage;
+  const _EdgeEngineSettingsCard({required this.storage});
+
+  @override
+  State<_EdgeEngineSettingsCard> createState() =>
+      _EdgeEngineSettingsCardState();
+}
+
+class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
+  late EngineType _engineType;
+  late int _edgeCtx;
+  late int _edgeThreads;
+  late int _edgeMicroBatch;
+
+  @override
+  void initState() {
+    super.initState();
+    _engineType = widget.storage.engineType;
+    _edgeCtx = widget.storage.edgeContextSize;
+    _edgeThreads = widget.storage.edgeThreads;
+    _edgeMicroBatch = widget.storage.edgeMicroBatchSize;
+  }
+
+  void _setEngine(EngineType next) {
+    setState(() => _engineType = next);
+    widget.storage.engineType = next;
+    try {
+      final llm = Get.find<LlmService>();
+      if (!llm.isLoaded.value) {
+        llm.activeEngineType.value = next;
+        llm.engineCapabilities.value = EngineCapabilities.forEngine(next);
+      }
+    } catch (_) {}
+    Get.snackbar(
+      'Engine Selected',
+      'Reload your model to apply ${next.displayName}.',
+      snackPosition: SnackPosition.BOTTOM,
+      duration: const Duration(seconds: 2),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final llm = Get.find<LlmService>();
+    final isEdge = _engineType == EngineType.edge;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.bgPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isEdge
+              ? AppColors.orange.withValues(alpha: 0.5)
+              : context.border,
+        ),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.memory_rounded,
+                size: 18,
+                color: isEdge ? AppColors.orange : AppColors.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Inference Engine',
+                  style: TextStyle(
+                    color: context.text,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (isEdge)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.orange.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    'EXPERIMENTAL',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.orange,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _engineChip('Standard Engine', EngineType.standard),
+              const SizedBox(width: 8),
+              _engineChip('Edge (Low-RAM)', EngineType.edge),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            isEdge
+                ? 'Memory-safe profile over llamadart b8638 (OS mmap, CPU-only guard, '
+                    'smaller ctx/ubatch, conservative threads). Custom Smolmaxxing '
+                    'O_DIRECT MoE expert paging is NOT linked in this build.'
+                : 'Balanced default profile over llamadart b8638 (OS mmap).',
+            style: TextStyle(fontSize: 11, color: context.textM, height: 1.4),
+          ),
+          if (isEdge) ...[
+            const SizedBox(height: 14),
+            _sliderRow(
+              label: 'Edge Context Size',
+              valueText: '$_edgeCtx tokens',
+              value: _edgeCtx.toDouble().clamp(256, 2048),
+              min: 256,
+              max: 2048,
+              divisions: 7,
+              onChanged: (v) {
+                final val = (v / 256).round() * 256;
+                setState(() => _edgeCtx = val);
+                widget.storage.edgeContextSize = val;
+              },
+            ),
+            _sliderRow(
+              label: 'Edge Threads',
+              valueText: '$_edgeThreads',
+              value: _edgeThreads.toDouble().clamp(1, 8),
+              min: 1,
+              max: 8,
+              divisions: 7,
+              onChanged: (v) {
+                final val = v.round();
+                setState(() => _edgeThreads = val);
+                widget.storage.edgeThreads = val;
+              },
+            ),
+            _sliderRow(
+              label: 'Edge Micro-Batch (ubatch)',
+              valueText: '$_edgeMicroBatch',
+              value: _edgeMicroBatch.toDouble().clamp(16, 128),
+              min: 16,
+              max: 128,
+              divisions: 7,
+              onChanged: (v) {
+                final val = (v / 16).round() * 16;
+                setState(() => _edgeMicroBatch = val);
+                widget.storage.edgeMicroBatchSize = val;
+              },
+            ),
+          ],
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Obx(() {
+            final caps = llm.engineCapabilities.value;
+            final stats = llm.runtimeStats.value;
+            final insp = llm.lastInspection.value;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Runtime Capabilities (${caps.runtimeName})',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: context.textM,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _capBadge(context, 'OS mmap', caps.memoryMappedWeights),
+                    _capBadge(context, 'GGUF MoE Detect', caps.moeMetadataDetection),
+                    _capBadge(context, 'MoE Paging', caps.supportsMoeExpertPaging),
+                    _capBadge(context, 'O_DIRECT Stream', caps.supportsWeightStreaming),
+                    _capBadge(context, 'Core Pinning', caps.supportsThreadPinning),
+                  ],
+                ),
+                if (insp != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Last Inspected: ${insp.compatibility.text} '
+                    '(${insp.architecture ?? 'unknown'}, '
+                    '${insp.quantizationLabel ?? 'n/a'}, '
+                    '${insp.isMoe ? 'MoE' : 'Dense'})',
+                    style: TextStyle(fontSize: 11, color: context.textM),
+                  ),
+                ],
+                if (llm.isLoaded.value) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Backend: ${stats.backendName} • GPU layers: ${stats.resolvedGpuLayers}'
+                    '${stats.usedCpuFallback ? ' (CPU fallback)' : ''}\n'
+                    'Load: ${stats.loadMs.toStringAsFixed(0)} ms • '
+                    'TTFT: ${stats.lastTtftMs.toStringAsFixed(0)} ms • '
+                    'Gen: ${stats.lastTokensPerSecond.toStringAsFixed(1)} t/s',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: context.text,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ],
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _engineChip(String label, EngineType type) {
+    final selected = _engineType == type;
+    final activeColor =
+        type == EngineType.edge ? AppColors.orange : AppColors.accent;
+    return Expanded(
+      child: InkWell(
+        onTap: () => _setEngine(type),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? activeColor : context.bgInput,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? activeColor : context.border,
+            ),
+          ),
+          child: Center(
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: selected ? Colors.white : context.text,
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sliderRow({
+    required String label,
+    required String valueText,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: TextStyle(fontSize: 12, color: context.text)),
+            Text(
+              valueText,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: context.textM,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          activeColor: AppColors.orange,
+          inactiveColor: context.border,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+
+  Widget _capBadge(BuildContext context, String label, bool active) {
+    final color = active ? AppColors.green : context.textD;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Text(
+        '${active ? "✓" : "—"} $label',
+        style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}

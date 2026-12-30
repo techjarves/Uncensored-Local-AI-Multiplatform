@@ -1,4 +1,6 @@
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 import 'package:disable_battery_optimization/disable_battery_optimization.dart';
@@ -9,31 +11,25 @@ class BackgroundOptimizerService {
   static const _promptedKey = 'battery_opt_prompted';
 
   /// Check and prompt the user if battery optimization is still enabled.
-  /// Shows a dialog explaining why it's needed, then opens system settings.
-  /// Only prompts on Android, and only once per install (unless optimization
-  /// is still enabled).
+  /// Prompts only on Android and at most once per install.
   static Future<void> checkAndPrompt(BuildContext context) async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
 
     try {
       final box = Hive.box('settings');
 
-      // Check if battery optimization is already disabled for our app
       final isDisabled =
           await DisableBatteryOptimization.isBatteryOptimizationDisabled;
+      if (isDisabled == true) return;
 
-      if (isDisabled == true) return; // Already good
-
-      // Check if we've already prompted the user
       final alreadyPrompted = box.get(_promptedKey, defaultValue: false) as bool;
-      if (alreadyPrompted) return; // Don't nag
+      if (alreadyPrompted) return;
 
-      // Mark as prompted
+      // Verify context is still mounted BEFORE marking as prompted.
+      if (!context.mounted) return;
       await box.put(_promptedKey, true);
-
       if (!context.mounted) return;
 
-      // Show explanation dialog
       final shouldOpen = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
@@ -102,10 +98,9 @@ class BackgroundOptimizerService {
     }
   }
 
-  /// Re-prompt the user (e.g. from settings). Always shows regardless of
-  /// previous prompts.
+  /// Re-prompt the user (e.g. from settings).
   static Future<void> openBatterySettings() async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       await DisableBatteryOptimization
           .showDisableBatteryOptimizationSettings();
@@ -116,7 +111,7 @@ class BackgroundOptimizerService {
 
   /// Check if battery optimization is currently disabled.
   static Future<bool> isOptimizationDisabled() async {
-    if (!Platform.isAndroid) return true;
+    if (kIsWeb || !Platform.isAndroid) return true;
     try {
       return await DisableBatteryOptimization
               .isBatteryOptimizationDisabled ??

@@ -2,11 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
-import '../theme/app_colors.dart';
 import '../services/log_service.dart';
+import '../theme/app_colors.dart';
 
-class LogsScreen extends StatelessWidget {
+class LogsScreen extends StatefulWidget {
   const LogsScreen({super.key});
+
+  @override
+  State<LogsScreen> createState() => _LogsScreenState();
+}
+
+class _LogsScreenState extends State<LogsScreen> {
+  String _activeFilter = 'ALL';
 
   @override
   Widget build(BuildContext context) {
@@ -16,7 +23,6 @@ class LogsScreen extends StatelessWidget {
       backgroundColor: context.bg,
       body: Column(
         children: [
-          // ── Top bar ──────────────────────────────────
           Container(
             padding: EdgeInsets.only(
               top: MediaQuery.of(context).padding.top,
@@ -29,11 +35,12 @@ class LogsScreen extends StatelessWidget {
                 bottom: BorderSide(color: context.border, width: 0.5),
               ),
             ),
-            child: SizedBox(
-              height: 52,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
               child: Row(
                 children: [
                   IconButton(
+                    tooltip: 'Back',
                     icon: Icon(Icons.arrow_back_rounded, color: context.text),
                     onPressed: () => Get.back(),
                   ),
@@ -46,7 +53,6 @@ class LogsScreen extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  // Copy all logs
                   IconButton(
                     icon: Icon(Icons.copy_rounded, size: 20, color: context.textM),
                     tooltip: 'Copy all logs',
@@ -55,25 +61,17 @@ class LogsScreen extends StatelessWidget {
                       Clipboard.setData(ClipboardData(text: text));
                       Get.snackbar(
                         'Copied',
-                        'All logs copied to clipboard. Share on Telegram or GitHub!',
+                        'Logs copied (local paths redacted).',
                         snackPosition: SnackPosition.BOTTOM,
                         duration: const Duration(seconds: 2),
                       );
                     },
                   ),
-                  // Clear logs
                   IconButton(
-                    icon: Icon(Icons.delete_outline_rounded, size: 20, color: context.textD),
+                    icon: Icon(Icons.delete_outline_rounded,
+                        size: 20, color: context.textM),
                     tooltip: 'Clear logs',
-                    onPressed: () {
-                      logService.clear();
-                      Get.snackbar(
-                        'Cleared',
-                        'All logs cleared.',
-                        snackPosition: SnackPosition.BOTTOM,
-                        duration: const Duration(seconds: 1),
-                      );
-                    },
+                    onPressed: () => _confirmClear(context, logService),
                   ),
                   const SizedBox(width: 4),
                 ],
@@ -81,28 +79,40 @@ class LogsScreen extends StatelessWidget {
             ),
           ),
 
-          // ── Filter chips ──────────────────────────────
-          _FilterBar(),
+          // Filter chips
+          SizedBox(
+            height: 48,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                _chip(context, 'All', 'ALL'),
+                _chip(context, 'Info', 'INFO'),
+                _chip(context, 'Warnings', 'WARN'),
+                _chip(context, 'Errors', 'ERROR'),
+              ],
+            ),
+          ),
 
-          // ── Log list ──────────────────────────────────
+          // Log list
           Expanded(
             child: Obx(() {
-              final filter = _FilterBar._activeFilter.value;
               final allLogs = logService.logs.toList().reversed.toList();
-              final filtered = filter == 'ALL'
+              final filtered = _activeFilter == 'ALL'
                   ? allLogs
-                  : allLogs.where((e) => e.level == filter).toList();
+                  : allLogs.where((e) => e.level == _activeFilter).toList();
 
               if (filtered.isEmpty) {
                 return Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.article_outlined, size: 48, color: context.textD),
+                      Icon(Icons.article_outlined,
+                          size: 48, color: context.textM),
                       const SizedBox(height: 16),
                       Text(
                         'No logs yet.',
-                        style: TextStyle(color: context.textD, fontSize: 14),
+                        style: TextStyle(color: context.textM, fontSize: 14),
                       ),
                     ],
                   ),
@@ -110,17 +120,14 @@ class LogsScreen extends StatelessWidget {
               }
 
               return ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 itemCount: filtered.length,
-                itemBuilder: (context, index) {
-                  final entry = filtered[index];
-                  return _LogTile(entry: entry);
-                },
+                itemBuilder: (context, index) => _LogTile(entry: filtered[index]),
               );
             }),
           ),
 
-          // ── Bottom share banner ──────────────────────
           Container(
             padding: EdgeInsets.only(
               left: 16,
@@ -142,7 +149,7 @@ class LogsScreen extends StatelessWidget {
                   Clipboard.setData(ClipboardData(text: text));
                   Get.snackbar(
                     'Logs Copied!',
-                    'Paste in Telegram or GitHub Issues to share with developers.',
+                    'Local paths redacted before copying.',
                     snackPosition: SnackPosition.BOTTOM,
                     duration: const Duration(seconds: 3),
                   );
@@ -165,31 +172,40 @@ class LogsScreen extends StatelessWidget {
       ),
     );
   }
-}
 
-// ── Filter bar ──────────────────────────────────────────────
-class _FilterBar extends StatelessWidget {
-  static final _activeFilter = 'ALL'.obs;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Obx(() => ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              _chip(context, 'All', 'ALL'),
-              _chip(context, 'Info', 'INFO'),
-              _chip(context, 'Warnings', 'WARN'),
-              _chip(context, 'Errors', 'ERROR'),
-            ],
-          )),
+  void _confirmClear(BuildContext context, LogService logService) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.bgPanel,
+        title: Text('Clear Logs?', style: TextStyle(color: context.text)),
+        content: Text(
+          'This removes all in-memory diagnostic logs from the current session.',
+          style: TextStyle(color: context.textM, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              logService.clear();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _chip(BuildContext context, String label, String value) {
-    final selected = _activeFilter.value == value;
+    final selected = _activeFilter == value;
     final color = value == 'ERROR'
         ? AppColors.red
         : value == 'WARN'
@@ -197,6 +213,7 @@ class _FilterBar extends StatelessWidget {
             : value == 'INFO'
                 ? AppColors.green
                 : AppColors.accent;
+    final selectedFg = value == 'WARN' ? const Color(0xFF1A1A1A) : Colors.white;
 
     return Padding(
       padding: const EdgeInsets.only(right: 8, top: 8, bottom: 8),
@@ -206,24 +223,20 @@ class _FilterBar extends StatelessWidget {
           style: TextStyle(
             fontSize: 12,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected ? Colors.white : context.textM,
+            color: selected ? selectedFg : context.textM,
           ),
         ),
         selected: selected,
-        onSelected: (_) => _activeFilter.value = value,
+        onSelected: (_) => setState(() => _activeFilter = value),
         selectedColor: color,
         backgroundColor: context.bgPanel,
         side: BorderSide(color: selected ? color : context.border),
         showCheckmark: false,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: VisualDensity.compact,
       ),
     );
   }
 }
 
-// ── Single log entry tile ─────────────────────────────────────
 class _LogTile extends StatelessWidget {
   final LogEntry entry;
   const _LogTile({required this.entry});
@@ -274,7 +287,7 @@ class _LogTile extends StatelessWidget {
                       time,
                       style: TextStyle(
                         fontSize: 10,
-                        color: context.textD,
+                        color: context.textM,
                         fontFamily: 'monospace',
                       ),
                     ),

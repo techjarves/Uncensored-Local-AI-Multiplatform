@@ -6,65 +6,82 @@ import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'models/chat_model.dart';
-import 'models/message_model.dart';
-import 'theme/app_theme.dart';
 import 'bindings/app_bindings.dart';
 import 'controllers/theme_controller.dart';
-// ignore: unused_import
-import 'screens/splash_screen.dart'; // needed in routes/app_routes.dart
+import 'models/chat_model.dart';
+import 'models/message_model.dart';
 import 'routes/app_routes.dart';
+import 'services/log_service.dart';
+import 'theme/app_theme.dart';
+
+Future<Box<T>> _openBoxSafely<T>(String name) async {
+  try {
+    return await Hive.openBox<T>(name);
+  } catch (e) {
+    debugPrint('Hive box "$name" corrupted or failed to open ($e); recreating.');
+    try {
+      await Hive.deleteBoxFromDisk(name);
+    } catch (_) {}
+    return Hive.openBox<T>(name);
+  }
+}
+
+void _recordGlobalError(Object error, StackTrace stack, String source) {
+  debugPrint('$source: $error\n$stack');
+  try {
+    if (Get.isRegistered<LogService>()) {
+      Get.find<LogService>().error('$source: $error', source: source);
+    }
+  } catch (_) {}
+}
 
 Future<void> main() async {
-  // Wrap entire app in error zone to catch native/async crashes
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
-    // Catch Flutter framework errors (rendering, layout, etc.)
     FlutterError.onError = (details) {
       FlutterError.presentError(details);
-      debugPrint('FlutterError: ${details.exception}');
+      _recordGlobalError(
+        details.exception,
+        details.stack ?? StackTrace.empty,
+        'FlutterError',
+      );
     };
 
-    // Catch unhandled platform errors (native crashes, isolate errors)
     PlatformDispatcher.instance.onError = (error, stack) {
-      debugPrint('PlatformError: $error\n$stack');
-      return true; // Prevent app from crashing
+      _recordGlobalError(error, stack, 'PlatformError');
+      return true;
     };
 
-    // Init Hive
     final appDir = await getApplicationDocumentsDirectory();
     await Hive.initFlutter(appDir.path);
 
-    // Register Hive adapters
     Hive.registerAdapter(ChatModelAdapter());
     Hive.registerAdapter(MessageModelAdapter());
     Hive.registerAdapter(MessageRoleAdapter());
 
-    // Open Hive boxes
-    await Hive.openBox<ChatModel>('chats');
-    await Hive.openBox('settings');
-    await Hive.openBox('models_meta');
+    await _openBoxSafely<ChatModel>('chats');
+    await _openBoxSafely<dynamic>('settings');
+    await _openBoxSafely<dynamic>('models_meta');
 
-    // Load theme preference
+    // Registered once here (removed duplicate Get.put in AppBindings).
     final themeController = Get.put(ThemeController());
 
     runApp(PortableAIApp(themeController: themeController));
   }, (error, stack) {
-    // Last-resort error handler — prevents silent force-close
-    debugPrint('Unhandled error: $error\n$stack');
+    _recordGlobalError(error, stack, 'UnhandledError');
   });
 }
 
 class PortableAIApp extends StatelessWidget {
   final ThemeController themeController;
-  
+
   const PortableAIApp({super.key, required this.themeController});
 
   @override
   Widget build(BuildContext context) {
     return GetMaterialApp(
-      title: 'Uncensored Local AI',
+      title: 'OwnMind',
       debugShowCheckedModeBanner: false,
       themeMode: themeController.themeMode,
       theme: AppTheme.lightTheme,

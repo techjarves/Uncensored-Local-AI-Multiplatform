@@ -76,6 +76,11 @@ class ChatBubble extends StatelessWidget {
           child: MarkdownBody(
             data: message.content,
             selectable: true,
+            // Block remote image fetches to uphold strict offline privacy guarantees.
+            sizedImageBuilder: (config) => Text(
+              config.alt ?? config.uri.toString(),
+              style: TextStyle(fontSize: 13, color: context.textM, fontStyle: FontStyle.italic),
+            ),
             styleSheet: MarkdownStyleSheet(
               p: TextStyle(fontSize: 15, color: context.text, height: 1.7),
               h1: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: context.text),
@@ -84,10 +89,12 @@ class ChatBubble extends StatelessWidget {
               code: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 13,
-                color: const Color(0xFFE6EDF3),
+                color: context.isDark
+                    ? const Color(0xFFE6EDF3)
+                    : const Color(0xFF0F172A),
                 backgroundColor: context.isDark
-                    ? Colors.white.withOpacity(0.08)
-                    : Colors.black.withOpacity(0.06),
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : Colors.black.withValues(alpha: 0.06),
               ),
               codeblockDecoration: BoxDecoration(
                 color: const Color(0xFF1E1E2E),
@@ -95,7 +102,7 @@ class ChatBubble extends StatelessWidget {
               ),
               codeblockPadding: const EdgeInsets.all(14),
               blockquoteDecoration: BoxDecoration(
-                color: AppColors.accent.withOpacity(0.08),
+                color: AppColors.accent.withValues(alpha: 0.08),
                 border: const Border(
                   left: BorderSide(color: AppColors.accent, width: 3),
                 ),
@@ -120,27 +127,30 @@ class ChatBubble extends StatelessWidget {
             child: Row(
               children: [
                 // Copy button
-                InkWell(
-                  onTap: () {
-                    Clipboard.setData(ClipboardData(text: message.content));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Copied to clipboard'),
-                        duration: Duration(seconds: 1),
-                        behavior: SnackBarBehavior.floating,
+                Semantics(
+                  button: true,
+                  label: 'Copy message',
+                  child: InkWell(
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: message.content));
+                      Get.snackbar(
+                        'Copied',
+                        'Message copied to clipboard.',
+                        snackPosition: SnackPosition.BOTTOM,
+                        duration: const Duration(seconds: 1),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.copy_rounded, size: 15, color: context.textM),
+                          const SizedBox(width: 6),
+                          Text('Copy', style: TextStyle(fontSize: 12, color: context.textM)),
+                        ],
                       ),
-                    );
-                  },
-                  borderRadius: BorderRadius.circular(4),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.copy_rounded, size: 14, color: context.textD),
-                        const SizedBox(width: 4),
-                        Text('Copy', style: TextStyle(fontSize: 12, color: context.textD)),
-                      ],
                     ),
                   ),
                 ),
