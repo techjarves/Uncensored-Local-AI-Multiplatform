@@ -95,7 +95,10 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ALLOW_DEBUG_SIGNING_FOR_RELEASE: ${{ steps.signing.outputs.configured == 'true' && 'false' || 'true' }}
         run: |
-          flutter build apk --release --target-platform android-arm64
+          # Flutter 3.50.0 enforces Gradle >= 9.3.1 / AGP >= 9.1.1 / KGP >= 2.4.10,
+          # while this project and plugins (e.g. disable_battery_optimization) target
+          # Gradle 8.14 / AGP 8.11.1 / KGP 2.2.20. Bypass the version gate for CI.
+          flutter build apk --release --target-platform android-arm64 --android-skip-build-dependency-validation
 
       - name: Verify APK signature & generate SHA-256 checksum
         run: |
