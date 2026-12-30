@@ -1,28 +1,45 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/ai_model_info.dart';
 import '../models/download_state.dart';
+import 'inference/gguf_inspector.dart';
 import 'wakelock_service.dart';
 
-/// Manages model catalog, downloads, and local file discovery.
+/// Manages model catalog, verified downloads, atomic local imports, and
+/// path-safe file operations.
 class ModelManager extends GetxService {
-  final catalog = <AiModelInfo>[].obs;
-  final downloadedModels = <String>[].obs; // filenames on-disk (list for reactivity)
-  
-  // ── Download tracking (single reactive object) ─────────────
-  final activeDownloads = <String, DownloadState>{}.obs;
-  final tick = 0.obs; // force UI refresh counter
+  static const Duration _downloadTimeout = Duration(seconds: 30);
 
-  http.Client? _httpClient;
+  final catalog = <AiModelInfo>[].obs;
+  final downloadedModels = <String>[].obs;
+
+  // ── Download tracking ──────────────────────────────────────
+  final activeDownloads = <String, DownloadState>{}.obs;
+  final tick = 0.obs;
+
+  final Map<String, http.Client> _httpClients = {};
+  final http.Client Function() _httpClientFactory;
   late String _modelsDir;
+
+  ModelManager({
+    http.Client Function()? httpClientFactory,
+    String? modelsDirOverride,
+  }) : _httpClientFactory = httpClientFactory ?? http.Client.new {
+    if (modelsDirOverride != null) {
+      _modelsDir = modelsDirOverride;
+    }
+  }
 
   Future<ModelManager> init() async {
     _modelsDir = await _getModelsDir();
@@ -33,20 +50,16 @@ class ModelManager extends GetxService {
 
   /// Resolve models directory.
   Future<String> _getModelsDir() async {
-    // Only check USB path on desktop platforms
-    if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
+    if (!kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
       try {
         final execDir = Platform.resolvedExecutable;
         final usbShared = p.join(p.dirname(p.dirname(execDir)), 'Shared', 'models');
         if (await Directory(usbShared).exists()) {
           return usbShared;
         }
-      } catch (_) {
-        // Ignore errors resolving executable path
-      }
+      } catch (_) {}
     }
 
-    // Fall back to app documents
     final appDir = await getApplicationDocumentsDirectory();
     final modelsDir = p.join(appDir.path, 'PortableAI', 'models');
     await Directory(modelsDir).create(recursive: true);
@@ -55,7 +68,35 @@ class ModelManager extends GetxService {
 
   String get modelsDir => _modelsDir;
 
-  /// Force all Obx listeners to rebuild.
+  /// Sanitizes a model filename and guarantees the resulting path stays within
+  /// [_modelsDir] (prevents path traversal attacks).
+  String sanitizeFilename(String raw) {
+    final decoded = Uri.decodeComponent(raw);
+    final base = p.basename(decoded.replaceAll('\\', '/')).trim();
+    if (base.isEmpty ||
+        base == '.' ||
+        base == '..' ||
+        base.contains('..') ||
+        base.contains('/') ||
+        base.contains('\\')) {
+      throw FormatException('Invalid model filename: $raw');
+    }
+    if (!base.toLowerCase().endsWith('.gguf')) {
+      throw FormatException('Model filename must end with .gguf: $base');
+    }
+    return base;
+  }
+
+  String safeModelPath(String filename) {
+    final safe = sanitizeFilename(filename);
+    final resolvedDir = p.normalize(p.absolute(_modelsDir));
+    final resolvedPath = p.normalize(p.absolute(p.join(resolvedDir, safe)));
+    if (!p.isWithin(resolvedDir, resolvedPath)) {
+      throw FormatException('Path escapes models directory: $filename');
+    }
+    return resolvedPath;
+  }
+
   void _notifyUI() {
     tick.value++;
   }
@@ -65,132 +106,209 @@ class ModelManager extends GetxService {
     try {
       final jsonStr = await rootBundle.loadString('assets/models_catalog.json');
       final list = jsonDecode(jsonStr) as List;
-      catalog.value =
-          list.map((j) => AiModelInfo.fromJson(j as Map<String, dynamic>)).toList();
-    } catch (e) {
-      // Catalog couldn't load — will be empty
-    }
-
-    // Load persisted custom models
-    try {
-      final box = Hive.box('models_meta');
-      final customList = box.get('custom_models', defaultValue: <dynamic>[]) as List;
-      for (final raw in customList) {
-        final model = AiModelInfo.fromJson(Map<String, dynamic>.from(raw as Map));
-        // Don't add duplicates
-        if (!catalog.any((m) => m.id == model.id)) {
-          catalog.add(model);
+      final loaded = <AiModelInfo>[];
+      for (final raw in list) {
+        try {
+          if (raw is Map) {
+            loaded.add(AiModelInfo.fromJson(Map<String, dynamic>.from(raw)));
+          }
+        } catch (e) {
+          debugPrint('Skipping invalid catalog entry: $e');
         }
       }
-    } catch (_) {}
+      catalog.value = loaded;
+    } catch (e) {
+      debugPrint('Failed to load embedded model catalog: $e');
+    }
+
+    try {
+      final box = Hive.box('models_meta');
+      final customList =
+          box.get('custom_models', defaultValue: <dynamic>[]) as List;
+      for (final raw in customList) {
+        try {
+          if (raw is! Map) continue;
+          final model =
+              AiModelInfo.fromJson(Map<String, dynamic>.from(raw));
+          if (!catalog.any((m) => m.id == model.id)) {
+            catalog.add(model);
+          }
+        } catch (e) {
+          debugPrint('Skipping malformed custom model entry: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to load custom models box: $e');
+    }
   }
 
-  /// Scan the models directory for downloaded .gguf files.
+  /// Scan the models directory for downloaded `.gguf` files (case-insensitive).
   Future<void> scanDownloaded() async {
     final dir = Directory(_modelsDir);
     if (!await dir.exists()) return;
 
     final files = await dir
         .list()
-        .where((f) => f is File && f.path.endsWith('.gguf'))
+        .where((f) => f is File && f.path.toLowerCase().endsWith('.gguf'))
         .map((f) => p.basename(f.path))
         .toList();
 
     downloadedModels.value = files;
   }
 
-  String getModelPath(AiModelInfo model) => p.join(_modelsDir, model.filename);
-  String getModelPathByFilename(String filename) => p.join(_modelsDir, filename);
-  bool isModelDownloaded(AiModelInfo model) => downloadedModels.contains(model.filename);
+  String? _trySanitize(String raw) {
+    try {
+      return sanitizeFilename(raw);
+    } catch (_) {
+      return null;
+    }
+  }
 
-  /// Is this model currently downloading?
+  String getModelPath(AiModelInfo model) => safeModelPath(model.filename);
+  String getModelPathByFilename(String filename) => safeModelPath(filename);
+  bool isModelDownloaded(AiModelInfo model) {
+    final safe = _trySanitize(model.filename);
+    return safe != null && downloadedModels.contains(safe);
+  }
+
   bool isDownloading(String filename) {
-    return activeDownloads.containsKey(filename) &&
-        activeDownloads[filename]!.isActive;
+    final safe = _trySanitize(filename);
+    if (safe == null) return false;
+    final state = activeDownloads[safe];
+    return state != null && state.isActive;
   }
 
-  /// Get the download state for a model (or null).
   DownloadState? getDownloadState(String filename) {
-    return activeDownloads[filename];
+    final safe = _trySanitize(filename);
+    if (safe == null) return null;
+    return activeDownloads[safe];
   }
 
-  /// Download a model with real-time speed tracking.
-  /// Enables wake lock + foreground service to keep download alive.
-  Future<void> downloadModel(AiModelInfo model) async {
-    if (isDownloading(model.filename)) return;
+  /// Download a model with HTTP status/range checks, timeouts, per-download
+  /// client isolation, GGUF magic verification, and optional SHA-256 checking.
+  Future<void> downloadModel(
+    AiModelInfo model, {
+    bool allowInsecureHttp = false,
+  }) async {
+    final uri = Uri.tryParse(model.url);
+    if (uri == null ||
+        !(uri.scheme == 'https' || (allowInsecureHttp && uri.scheme == 'http'))) {
+      throw const FormatException(
+        'Model download URL must use HTTPS.',
+      );
+    }
 
-    // Enable wake lock + foreground service for download (fire and forget so UI updates instantly)
+    final safeName = sanitizeFilename(model.filename);
+    if (isDownloading(safeName)) return;
+
+    final holder = 'download:$safeName';
     WakelockService? wakelockService;
     try {
       wakelockService = Get.find<WakelockService>();
-      wakelockService.enableForDownload(modelName: model.name);
+      unawaited(
+        wakelockService.enableForDownload(modelName: model.name, holder: holder),
+      );
     } catch (e) {
       debugPrint('WakelockService not available: $e');
     }
 
-    // Initialize download state instantly
-    activeDownloads[model.filename] = DownloadState(
-      filename: model.filename,
+    final state = DownloadState(
+      filename: safeName,
       totalBytes: model.sizeGb * 1024 * 1024 * 1024,
     );
+    activeDownloads[safeName] = state;
     _notifyUI();
 
-    final filePath = getModelPath(model);
+    final filePath = safeModelPath(safeName);
     final partFile = File('$filePath.part');
+    final client = _httpClientFactory();
+    _httpClients[safeName] = client;
 
+    IOSink? sink;
     try {
-      _httpClient = http.Client();
-      final request = http.Request('GET', Uri.parse(model.url));
+      final request = http.Request('GET', uri);
 
-      // Support resume
       int existingBytes = 0;
+      bool sentRange = false;
       if (await partFile.exists()) {
         existingBytes = await partFile.length();
-        request.headers['Range'] = 'bytes=$existingBytes-';
+        if (existingBytes > 0) {
+          request.headers['Range'] = 'bytes=$existingBytes-';
+          sentRange = true;
+        }
       }
 
-      final response = await _httpClient!.send(request);
+      if (state.isCancelled) return;
+
+      final response = await client.send(request).timeout(_downloadTimeout);
+      final status = response.statusCode;
+
+      if (status == HttpStatus.requestedRangeNotSatisfiable) {
+        // Stale/oversized .part file — delete and fail cleanly so user can retry.
+        if (await partFile.exists()) await partFile.delete();
+        throw HttpException('Resume range invalid (HTTP 416). Please retry download.');
+      }
+
+      if (status != HttpStatus.ok && status != HttpStatus.partialContent) {
+        throw HttpException('Download failed with HTTP $status.');
+      }
+
+      // If we requested a Range and server returned 200 OK instead of 206,
+      // restart from byte 0 rather than appending and corrupting the GGUF.
+      bool appendMode = false;
+      if (status == HttpStatus.partialContent && sentRange) {
+        final contentRange = response.headers['content-range'] ?? '';
+        if (contentRange.startsWith('bytes $existingBytes-')) {
+          appendMode = true;
+        } else {
+          existingBytes = 0;
+        }
+      } else {
+        existingBytes = 0;
+      }
+
       final contentLength = response.contentLength ?? 0;
       final totalBytes = (existingBytes + contentLength).toDouble();
-
-      // Update total from actual HTTP response
-      final state = activeDownloads[model.filename]!;
-      state.totalBytes = totalBytes > 0 ? totalBytes : state.totalBytes;
+      if (totalBytes > 0) {
+        state.totalBytes = totalBytes;
+      }
       state.receivedBytes = existingBytes.toDouble();
 
-      final sink = partFile.openWrite(
-          mode: existingBytes > 0 ? FileMode.append : FileMode.write);
+      sink = partFile.openWrite(
+        mode: appendMode ? FileMode.append : FileMode.write,
+      );
 
       int receivedBytes = existingBytes;
       final stopwatch = Stopwatch()..start();
       int lastSpeedCheck = 0;
       int lastSpeedBytes = existingBytes;
 
-      await for (final chunk in response.stream) {
-        // Check if cancelled
+      await for (final chunk in response.stream.timeout(_downloadTimeout)) {
         if (state.isCancelled) break;
 
         sink.add(chunk);
         receivedBytes += chunk.length;
         state.receivedBytes = receivedBytes.toDouble();
 
-        // Calculate speed every 500ms
-        if (stopwatch.elapsedMilliseconds - lastSpeedCheck > 500) {
-          final elapsed = (stopwatch.elapsedMilliseconds - lastSpeedCheck) / 1000;
+        final elapsedMs = stopwatch.elapsedMilliseconds;
+        if (elapsedMs - lastSpeedCheck > 500) {
+          final elapsedSec = (elapsedMs - lastSpeedCheck) / 1000.0;
           final bytesDelta = receivedBytes - lastSpeedBytes;
-          state.speedBytesPerSec = bytesDelta / elapsed;
-          lastSpeedCheck = stopwatch.elapsedMilliseconds;
+          state.speedBytesPerSec = bytesDelta / elapsedSec;
+          lastSpeedCheck = elapsedMs;
           lastSpeedBytes = receivedBytes;
-          _notifyUI(); // trigger rebuild
+          _notifyUI();
 
-          // Update foreground notification with progress
           if (wakelockService != null && state.totalBytes > 0) {
             final progress = state.receivedBytes / state.totalBytes;
-            final speedMb = (state.speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1);
-            wakelockService.updateDownloadProgress(
-              modelName: model.name,
-              progress: progress,
-              speedText: '$speedMb MB/s',
+            final speedMb =
+                (state.speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1);
+            unawaited(
+              wakelockService.updateDownloadProgress(
+                modelName: model.name,
+                progress: progress,
+                speedText: '$speedMb MB/s',
+              ),
             );
           }
         }
@@ -198,80 +316,136 @@ class ModelManager extends GetxService {
 
       await sink.flush();
       await sink.close();
+      sink = null;
 
-      if (!state.isCancelled) {
-        // Rename .part to final
-        await partFile.rename(filePath);
-        if (!downloadedModels.contains(model.filename)) {
-          downloadedModels.add(model.filename);
+      if (state.isCancelled) return;
+
+      // Reject truncated downloads when Content-Length was advertised.
+      if (contentLength > 0 && receivedBytes != existingBytes + contentLength) {
+        throw HttpException(
+          'Incomplete download (got $receivedBytes of ${existingBytes + contentLength} bytes).',
+        );
+      }
+
+      // Verify non-empty GGUF magic header before promoting .part -> .gguf.
+      final validMagic = await GgufInspector.hasValidMagic(partFile.path);
+      if (!validMagic) {
+        if (await partFile.exists()) await partFile.delete();
+        throw const FormatException(
+          'Downloaded file is not a valid GGUF model (bad signature).',
+        );
+      }
+
+      // Verify SHA-256 checksum when provided by catalog/metadata.
+      if (model.sha256 != null && model.sha256!.isNotEmpty) {
+        final actualHash = await _computeSha256(partFile);
+        if (actualHash != model.sha256!.toLowerCase()) {
+          await partFile.delete();
+          throw const FormatException(
+            'Model integrity check failed (SHA-256 mismatch). File deleted.',
+          );
         }
       }
 
-      state.isActive = false;
-      activeDownloads.remove(model.filename);
-      _notifyUI();
-    } catch (e) {
-      activeDownloads[model.filename]?.isActive = false;
-      activeDownloads.remove(model.filename);
-      _notifyUI();
-      rethrow;
+      if (await File(filePath).exists()) {
+        await File(filePath).delete();
+      }
+      await partFile.rename(filePath);
+      if (!downloadedModels.contains(safeName)) {
+        downloadedModels.add(safeName);
+      }
     } finally {
-      _httpClient?.close();
-      _httpClient = null;
-
-      // Disable wake lock if no other downloads are active
-      if (activeDownloads.isEmpty) {
+      if (sink != null) {
         try {
-          await wakelockService?.disable();
+          await sink.flush();
+          await sink.close();
         } catch (_) {}
       }
+      state.isActive = false;
+      // Only remove state/client if this call still owns the map entry
+      // (prevents a dying cancelled call from wiping a newly restarted download).
+      if (identical(_httpClients[safeName], client)) {
+        _httpClients.remove(safeName);
+      }
+      if (identical(activeDownloads[safeName], state)) {
+        activeDownloads.remove(safeName);
+      }
+      client.close();
+      _notifyUI();
+      try {
+        await wakelockService?.disable(holder: holder);
+      } catch (_) {}
     }
   }
 
-  /// Cancel an active download.
+  Future<String> _computeSha256(File file) async {
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString().toLowerCase();
+  }
+
+  /// Cancel an active download without disturbing sibling downloads.
   void cancelDownload(String filename) {
-    if (activeDownloads.containsKey(filename)) {
-      activeDownloads[filename]!.isCancelled = true;
-      activeDownloads[filename]!.isActive = false;
+    final safeName = _trySanitize(filename) ?? filename;
+    final state = activeDownloads[safeName];
+    if (state != null) {
+      state.isCancelled = true;
+      state.isActive = false;
+      activeDownloads.remove(safeName);
     }
-    _httpClient?.close();
-    _httpClient = null;
-    activeDownloads.remove(filename);
+    final client = _httpClients.remove(safeName);
+    client?.close();
     _notifyUI();
   }
 
-  /// Delete a downloaded model.
+  /// Delete a downloaded model safely (cancels any active download first).
   Future<void> deleteModel(String filename) async {
-    final file = File(p.join(_modelsDir, filename));
+    final safeName = sanitizeFilename(filename);
+    if (isDownloading(safeName)) {
+      cancelDownload(safeName);
+    }
+    final file = File(safeModelPath(safeName));
     if (await file.exists()) {
       await file.delete();
     }
-    downloadedModels.remove(filename);
+    final part = File('${file.path}.part');
+    if (await part.exists()) {
+      await part.delete();
+    }
+    downloadedModels.remove(safeName);
   }
 
-  /// Move a model file from cache to the models directory (instant on most file systems).
+  /// Move a model file into the models directory atomically (uses `.part` +
+  /// rename for cross-partition copy fallback).
   Future<void> moveModel(String sourcePath, String filename) async {
-    final destPath = p.join(_modelsDir, filename);
+    final safeName = sanitizeFilename(filename);
+    final destPath = safeModelPath(safeName);
     if (sourcePath == destPath) return;
 
     final sourceFile = File(sourcePath);
     if (!await sourceFile.exists()) return;
 
-    // Try to move the file instantly (rename)
     try {
       await sourceFile.rename(destPath);
-    } catch (e) {
-      // Fallback to copy if rename fails (e.g. across different partitions)
-      await sourceFile.copy(destPath);
-      await sourceFile.delete();
+    } catch (_) {
+      final partPath = '$destPath.part';
+      final partFile = File(partPath);
+      try {
+        await sourceFile.copy(partPath);
+        if (await File(destPath).exists()) await File(destPath).delete();
+        await partFile.rename(destPath);
+        await sourceFile.delete();
+      } catch (e) {
+        if (await partFile.exists()) await partFile.delete();
+        rethrow;
+      }
     }
 
-    if (!downloadedModels.contains(filename)) {
-      downloadedModels.add(filename);
+    if (!downloadedModels.contains(safeName)) {
+      downloadedModels.add(safeName);
     }
   }
 
-  /// Import a model directly from a stream (useful to bypass FilePicker caching on Android/iOS).
+  /// Atomically import a model from a stream using a `.part` staging file.
   Future<void> importModelFromStream({
     required String filename,
     required Stream<List<int>> stream,
@@ -279,14 +453,16 @@ class ModelManager extends GetxService {
     Function(double)? onProgress,
     bool Function()? checkCancelled,
   }) async {
-    final destPath = p.join(_modelsDir, filename);
-    final destFile = File(destPath);
-    
-    final sink = destFile.openWrite();
+    final safeName = sanitizeFilename(filename);
+    final destPath = safeModelPath(safeName);
+    final partFile = File('$destPath.part');
+
+    IOSink? sink;
     int copiedBytes = 0;
     bool wasCancelled = false;
 
     try {
+      sink = partFile.openWrite(mode: FileMode.write);
       final mappedStream = stream.map((chunk) {
         if (checkCancelled?.call() == true) {
           throw const FormatException('CANCELLED');
@@ -298,6 +474,20 @@ class ModelManager extends GetxService {
         return chunk;
       });
       await sink.addStream(mappedStream);
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (copiedBytes == 0) {
+        if (await partFile.exists()) await partFile.delete();
+        return;
+      }
+
+      if (await File(destPath).exists()) await File(destPath).delete();
+      await partFile.rename(destPath);
+      if (!downloadedModels.contains(safeName)) {
+        downloadedModels.add(safeName);
+      }
     } on FormatException catch (e) {
       if (e.message == 'CANCELLED') {
         wasCancelled = true;
@@ -305,71 +495,47 @@ class ModelManager extends GetxService {
         rethrow;
       }
     } finally {
-      await sink.flush();
-      await sink.close();
-    }
-
-    if (wasCancelled) {
-      if (await destFile.exists()) {
-        await destFile.delete();
+      if (sink != null) {
+        try {
+          await sink.flush();
+          await sink.close();
+        } catch (_) {}
       }
-      return;
+      if (wasCancelled && await partFile.exists()) {
+        await partFile.delete();
+      }
     }
-
-    if (!downloadedModels.contains(filename)) {
-      downloadedModels.add(filename);
+    if (!downloadedModels.contains(safeName) && !wasCancelled && copiedBytes > 0) {
+      downloadedModels.add(safeName);
     }
   }
 
-  /// Import a model file from external path with progress tracking.
-  Future<void> importModel(String sourcePath, {Function(double)? onProgress, bool Function()? checkCancelled}) async {
-    final filename = p.basename(sourcePath);
-    final destPath = p.join(_modelsDir, filename);
+  /// Atomically import a local model file using a `.part` staging file.
+  Future<void> importModel(
+    String sourcePath, {
+    Function(double)? onProgress,
+    bool Function()? checkCancelled,
+  }) async {
+    final safeName = sanitizeFilename(p.basename(sourcePath));
+    final destPath = safeModelPath(safeName);
 
     if (sourcePath != destPath) {
       final sourceFile = File(sourcePath);
-      final destFile = File(destPath);
-      
       final totalBytes = await sourceFile.length();
       if (totalBytes == 0) return;
 
-      final sourceStream = sourceFile.openRead();
-      final sink = destFile.openWrite();
-
-      int copiedBytes = 0;
-      bool wasCancelled = false;
-
-      try {
-        final mappedStream = sourceStream.map((chunk) {
-          if (checkCancelled?.call() == true) {
-            throw const FormatException('CANCELLED');
-          }
-          copiedBytes += chunk.length;
-          onProgress?.call(copiedBytes / totalBytes);
-          return chunk;
-        });
-        await sink.addStream(mappedStream);
-      } on FormatException catch (e) {
-        if (e.message == 'CANCELLED') {
-          wasCancelled = true;
-        } else {
-          rethrow;
-        }
-      } finally {
-        await sink.flush();
-        await sink.close();
-      }
-
-      if (wasCancelled) {
-        if (await destFile.exists()) {
-          await destFile.delete();
-        }
-        return;
-      }
+      await importModelFromStream(
+        filename: safeName,
+        stream: sourceFile.openRead(),
+        totalBytes: totalBytes,
+        onProgress: onProgress,
+        checkCancelled: checkCancelled,
+      );
+      return;
     }
 
-    if (!downloadedModels.contains(filename)) {
-      downloadedModels.add(filename);
+    if (!downloadedModels.contains(safeName)) {
+      downloadedModels.add(safeName);
     }
   }
 
@@ -385,19 +551,19 @@ class ModelManager extends GetxService {
     _persistCustomModels();
   }
 
-  /// Save all custom models to Hive.
   void _persistCustomModels() {
     final box = Hive.box('models_meta');
-    final customList = catalog
-        .where((m) => m.isCustom)
-        .map((m) => m.toJson())
-        .toList();
+    final customList =
+        catalog.where((m) => m.isCustom).map((m) => m.toJson()).toList();
     box.put('custom_models', customList);
   }
 
   @override
   void onClose() {
-    _httpClient?.close();
+    for (final client in _httpClients.values) {
+      client.close();
+    }
+    _httpClients.clear();
     super.onClose();
   }
 }

@@ -26,6 +26,11 @@ class LogService extends GetxService {
   static const int maxLogs = 1000;
   final logs = <LogEntry>[].obs;
 
+  static final RegExp _absUnixPathRegex =
+      RegExp(r'/(?:data|storage|Users|home|var|tmp)/[^\s,;:)"\]]+');
+  static final RegExp _absWinPathRegex =
+      RegExp(r'[A-Za-z]:\\[^\s,;:)"\]]+');
+
   LogService init() {
     info('App started', source: 'System');
     return this;
@@ -47,21 +52,38 @@ class LogService extends GetxService {
       message: message,
       source: source,
     ));
-    // Keep within limit
     while (logs.length > maxLogs) {
       logs.removeAt(0);
     }
   }
 
-  /// Export all logs as a single string for sharing.
-  String exportAll() {
+  /// Redacts absolute local filesystem paths while preserving the filename.
+  static String redactPaths(String input) {
+    return input
+        .replaceAllMapped(_absUnixPathRegex, (m) {
+          final raw = m.group(0) ?? '';
+          final idx = raw.lastIndexOf('/');
+          final base = idx >= 0 && idx + 1 < raw.length ? raw.substring(idx + 1) : '';
+          return base.isNotEmpty ? '<path>/$base' : '<path>';
+        })
+        .replaceAllMapped(_absWinPathRegex, (m) {
+          final raw = m.group(0) ?? '';
+          final idx = raw.lastIndexOf('\\');
+          final base = idx >= 0 && idx + 1 < raw.length ? raw.substring(idx + 1) : '';
+          return base.isNotEmpty ? '<path>\\$base' : '<path>';
+        });
+  }
+
+  /// Export all logs as a single string for sharing (paths redacted by default).
+  String exportAll({bool redactSensitivePaths = true}) {
     final buf = StringBuffer();
-    buf.writeln('=== Portable AI Logs ===');
+    buf.writeln('=== OwnMind Logs ===');
     buf.writeln('Exported: ${DateTime.now().toIso8601String()}');
     buf.writeln('Total entries: ${logs.length}');
     buf.writeln('');
     for (final entry in logs) {
-      buf.writeln(entry.formatted);
+      final line = entry.formatted;
+      buf.writeln(redactSensitivePaths ? redactPaths(line) : line);
     }
     return buf.toString();
   }
