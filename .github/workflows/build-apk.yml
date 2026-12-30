@@ -160,8 +160,8 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
           CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "dist/${APK_NAME}")
           echo "$CERT_INFO"
-          SIGNER_SHA256=$(echo "$CERT_INFO" | awk -F': ' '/Signer #1 certificate SHA-256 digest/{print $2}')
-          SIGNER_SHA1=$(echo "$CERT_INFO" | awk -F': ' '/Signer #1 certificate SHA-1 digest/{print $2}')
+          SIGNER_SHA256=$(echo "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/{print $NF; exit}')
+          SIGNER_SHA1=$(echo "$CERT_INFO" | awk -F': ' '/certificate SHA-1 digest/{print $NF; exit}')
 
           cat > dist/RELEASE_NOTES.md <<EOF
           ## OwnMind ${TAG} — Edge Engine Update

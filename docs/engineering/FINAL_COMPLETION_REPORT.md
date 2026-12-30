@@ -2,7 +2,7 @@
 
 - **Repository:** `https://github.com/argamerzz9582-debug/OwnMind.git`
 - **Branch:** `feat/audit-fixes-edge-engine` (from `main` @ `e13ac616e3d327d0dfe0228376a8a32b4af39f4f`, not merged to `main`)
-- **Release Tag:** `v2.1.0` targeting `8d1ee3589c359871a8edb90d9b29a1a3032fc330`
+- **Release Tag:** `v2.1.0` targeting `18be714a84aa510471a16b44a3a611a7d0e3f018`
 - **Version:** `2.1.0+3` (`pubspec.yaml`, dynamic in Settings via `package_info_plus`)
 - **Overall Status:** **Code, Edge Engine foundation, Security Hardening, Tests, CI, Signed `arm64-v8a` APK, and GitHub Release `v2.1.0` COMPLETE.** Physical-device runtime tests/benchmarks and native Smolmaxxing `O_DIRECT` MoE paging remain honestly open/deferred.
 
@@ -17,9 +17,9 @@
 | Automated Tests (`flutter test`) | **PASS** | Exit `0` (27/27 tests passing across 5 test files) locally and in CI |
 | Independent Diff Review | **Completed & Addressed** | 10 findings caught and fixed |
 | Production Signing Config (Gradle + Secrets) | **Configured & Verified** | Fail-closed Gradle signing + 4 encrypted GitHub Actions secrets; RSA-4096 cert SHA-256 `B6:85:B0:C3:B1:B0:16:D2:06:15:EB:1F:30:2C:4D:20:69:3C:6C:2C:67:A9:B6:68:D5:92:F8:58:DA:EE:E3:EF` |
-| Signed Android APK Build (`arm64-v8a`) | **PASS (CI + Local Verify)** | CI run [`52802509278`](https://github.com/argamerzz9582-debug/OwnMind/actions/runs/52802509278) (`Analyze & Test` 1m9s, `Build Signed Android APK` 6m1s); `OwnMind-v2.1.0-arm64-v8a.apk` (`73,360,992` bytes, SHA-256 `06df67a1bea4467bf129bccebd4f8fd9be4a72074897613c495bf713b2466c6b`); `apksigner verify` **Verifies** (v2 scheme) |
+| Signed Android APK Build (`arm64-v8a`) | **PASS (CI + Verify)** | CI run [`52804637003`](https://github.com/argamerzz9582-debug/OwnMind/actions/runs/52804637003) (`Analyze & Test` 1m50s, `Build Signed Android APK` 4m58s, `Publish GitHub Release` 16s); `OwnMind-v2.1.0-arm64-v8a.apk` (`73,360,992` bytes, SHA-256 `94399393d66b106e4665c0fa070f5af0a5cebd5bb9de10a77f5c6c28a9e8141f`); `apksigner verify` **Verifies** (v2 scheme) |
 | Physical Device / Emulator & Benchmarks | **Not Executed (No Device)** | `adb devices -l` empty; zero fabricated numbers |
-| GitHub Release Publication | **Published** | `v2.1.0` (`OwnMind v2.1.0 — Edge Engine Update`) on `argamerzz9582-debug/OwnMind` |
+| GitHub Release Publication | **Published** | `v2.1.0` (`OwnMind v2.1.0 — Edge Engine Update`) — https://github.com/argamerzz9582-debug/OwnMind/releases/tag/v2.1.0 |
 
 ## Toolchain Fixes Applied During Release Build
 1. **Flutter version pin (`4ae0c6d`):** Pinned `.github/workflows/build-apk.yml` to **Flutter `3.44.6`** (Dart `3.12.2`) to match Gradle `8.14.0`, AGP `8.11.1`, and KGP `2.2.20` cleanly (Flutter `3.50.0` requires Gradle `9.3.1` / AGP `9.1.1`, causing `ApplicationExtension.getDefaultConfig()` mismatch and plugin breakage).
