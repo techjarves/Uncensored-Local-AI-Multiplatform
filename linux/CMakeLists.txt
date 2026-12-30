@@ -2,10 +2,6 @@
 cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
-# Add missing C++ include paths for clang++ on Pop!_OS 24.04
-include_directories(SYSTEM /usr/include/c++/13)
-include_directories(SYSTEM /usr/include/x86_64-linux-gnu/c++/13)
-
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "portable_ai_flutter")

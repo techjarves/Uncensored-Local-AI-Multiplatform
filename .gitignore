@@ -1,24 +1,46 @@
-```
 # Dependencies
 .pub/
+.pub-cache/
 .buildlog
 .flutter-plugins
-.flutter-plugin-dependencies
+.flutter-plugins-dependencies
 .packages
 
 # Build outputs
 build/
 .dart_tool/
+coverage/
 
-# Environment
+# Android / Signing / Secrets (never commit!)
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+android/key.properties
 .env
-.env.local
+.env.*
 *.env.*
+
+# iOS / macOS
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+macos/Pods/
+macos/Flutter/ephemeral/
+
+# IDE / OS
+.idea/
+*.iml
+*.ipr
+*.iws
+*.swp
+.DS_Store
+Thumbs.db
 
 # Logs
 *.log
 
-# OS generated files
-.DS_Store
-Thumbs.db
-```
+# Local audit output (optional)
+# audit-reports/
