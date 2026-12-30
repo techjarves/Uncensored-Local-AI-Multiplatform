@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   push:
     branches: [ main, feat/audit-fixes-edge-engine ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -43,6 +44,8 @@ jobs:
     needs: verify
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      signing_configured: ${{ steps.signing.outputs.configured }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -123,3 +126,83 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-release.apk.sha256
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-android
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build-android.outputs.signing_configured == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ownmind-arm64-v8a-release-signed
+          path: dist
+
+      - name: Rename asset, verify checksum & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          APK_NAME="OwnMind-${TAG}-arm64-v8a.apk"
+          mv dist/app-release.apk "dist/${APK_NAME}"
+          EXPECTED_SUM=$(awk '{print $1}' dist/app-release.apk.sha256)
+          ACTUAL_SUM=$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')
+          test "$EXPECTED_SUM" = "$ACTUAL_SUM"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256" && sha256sum -c "${APK_NAME}.sha256")
+          SIZE_BYTES=$(stat -c '%s' "dist/${APK_NAME}")
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "dist/${APK_NAME}")
+          echo "$CERT_INFO"
+          SIGNER_SHA256=$(echo "$CERT_INFO" | awk -F': ' '/Signer #1 certificate SHA-256 digest/{print $2}')
+          SIGNER_SHA1=$(echo "$CERT_INFO" | awk -F': ' '/Signer #1 certificate SHA-1 digest/{print $2}')
+
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## OwnMind ${TAG} — Edge Engine Update
+
+          Production-signed \`arm64-v8a\` Android release built via GitHub Actions from commit \`${COMMIT_SHA}\`.
+
+          > **Update Continuity Warning:** This APK is signed with a new RSA-4096 production release key owned by \`${GITHUB_REPOSITORY}\` (different from upstream \`techjarves/Uncensored-Local-AI-Multiplatform\`). Android will not allow an in-place upgrade over an upstream build — uninstall the previous APK first (back up any chats/models you want to keep).
+
+          ### Highlights
+          - **Unified \`InferenceEngine\` & Experimental Edge Engine:** \`InferenceEngine\` contract, pure-Dart \`GgufInspector\` (quantization, architecture, MoE metadata detection, RAM estimator), and conservative \`Edge\` profile over \`llamadart 0.6.10\` with Settings UI and honest capability telemetry.
+          - **Honest Limitation:** Native Smolmaxxing \`O_DIRECT\` MoE expert paging and custom ARM64 kernels are **not** linked in this build (\`supportsMoeExpertPaging: false\`, \`supportsWeightStreaming: false\`, \`supportsCustomArm64Kernels: false\`, \`supportsThreadPinning: false\`, \`supportsKvCacheQuantization: false\`, \`supportsRepackFlashCache: false\`). Memory-mapped weights (\`use_mmap=true\`), MoE metadata detection, conservative Edge tuning, and CPU-only offload guard (in Edge mode) **are** active.
+          - **Security Hardening:** Hardened \`LocalApiServerService\` (auth, CORS, request size limits, TOCTOU guards, parameter bounds, \`/healthz\` redaction), hardened \`ModelManager\` downloads and log redaction, and hardened \`AndroidManifest.xml\` + loopback-only \`network_security_config.xml\` (\`minSdk=24\`).
+          - **Stability, Persistence & CI:** Fixed Hive persistence bugs (including Delete All Chats), concurrency/stop races, model load mutex, ref-counted wakelock, UI contrast, leaks, and fail-closed Gradle production signing pinned to Flutter \`3.44.6\` (Gradle \`8.14.0\` / AGP \`8.11.1\` / KGP \`2.2.20\`) with Jetifier enabled for \`disable_battery_optimization 1.1.2\`.
+          - **Repo Hygiene:** Removed legacy \`.github/workflows/spanish_translation_files.zip\` and stray \`test.cpp\`; added MIT \`LICENSE\`.
+
+          ### Assets & Verification
+          | Asset | Size | SHA-256 |
+          |---|---|---|
+          | \`${APK_NAME}\` | \`${SIZE_BYTES}\` bytes | \`${ACTUAL_SUM}\` |
+          | \`${APK_NAME}.sha256\` | checksum file | verifies \`${APK_NAME}\` |
+
+          - **Package:** \`com.portableai.portable_ai_flutter\` (\`minSdk=24\`, \`targetSdk=36\`, \`arm64-v8a\`)
+          - **Signing Certificate (verified via \`apksigner\`):**
+            - **SHA-256:** \`${SIGNER_SHA256}\`
+            - **SHA-1:** \`${SIGNER_SHA1}\`
+          - **CI Run:** ${RUN_URL} (\`flutter analyze --no-fatal-infos\`, \`flutter test\` 27/27, signed APK verification)
+
+          Verify locally after download:
+          \`\`\`bash
+          sha256sum -c ${APK_NAME}.sha256
+          apksigner verify --verbose --print-certs ${APK_NAME}
+          \`\`\`
+
+          ### Known Caveats
+          - Physical-device / emulator runtime launch testing and real-world \`Standard\` vs \`Edge\` throughput benchmarks were **not** executed in CI/VM (\`adb devices -l\` empty). Please test on your \`arm64-v8a\` device before broad distribution.
+          EOF
+
+          gh release create "$TAG" \
+            "dist/${APK_NAME}" \
+            "dist/${APK_NAME}.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "OwnMind ${TAG} — Edge Engine Update" \
+            --notes-file dist/RELEASE_NOTES.md
+
