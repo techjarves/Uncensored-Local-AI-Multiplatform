@@ -1,18 +1,26 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+
 import 'package:get/get.dart';
 import 'package:llamadart/llamadart.dart';
 import 'package:path/path.dart' as p;
 
-import 'wakelock_service.dart';
 import 'chat_storage_service.dart';
+import 'inference/inference_engine.dart';
+import 'inference/llamadart_engine.dart';
 import 'log_service.dart';
+import 'wakelock_service.dart';
 
-/// Wraps llamadart's LlamaEngine for model loading, generation, and lifecycle.
+/// Orchestrates local LLM loading, generation, cancellation, inspection, and
+/// runtime telemetry through the unified [InferenceEngine] abstraction.
 class LlmService extends GetxService {
-  LlamaEngine? _engine;
-  LlamaBackend? _backend;
+  static const String _wakelockHolder = 'llm';
+
+  final InferenceEngine Function(EngineType)? _engineFactory;
+  InferenceEngine? _activeEngine;
+
+  LlmService({InferenceEngine Function(EngineType)? engineFactory})
+      : _engineFactory = engineFactory;
 
   final isLoaded = false.obs;
   final isGenerating = false.obs;
@@ -20,14 +28,29 @@ class LlmService extends GetxService {
   final tokensPerSecond = 0.0.obs;
   final lastGenerationTokens = 0.obs;
   final lastGenerationSpeed = 0.0.obs;
+  final lastTtftMs = 0.0.obs;
+  final lastFinishReason = ''.obs;
 
   // ── Loading progress tracking ──────────────────────────────
   final isLoadingModel = false.obs;
   final loadingProgress = 0.0.obs; // 0.0 to 1.0
   final loadingStatusMsg = ''.obs;
   bool _loadingCancelled = false;
+  Future<void>? _activeLoadOp;
 
-  StreamSubscription? _generateSub;
+  // ── Generation race / teardown protection ──────────────────
+  int _generationSeq = 0;
+  int? _activeGenerationId;
+  Completer<void>? _activeGenDone;
+  bool _stopRequested = false;
+
+  // ── Engine profile & telemetry ─────────────────────────────
+  final activeEngineType = EngineType.standard.obs;
+  final engineCapabilities = Rx<EngineCapabilities>(
+    EngineCapabilities.forEngine(EngineType.standard),
+  );
+  final lastInspection = Rxn<ModelInspectionResult>();
+  final runtimeStats = Rx<EngineRuntimeStats>(const EngineRuntimeStats());
 
   String get loadedModelFilename {
     final path = loadedModelPath.value;
@@ -47,10 +70,77 @@ class LlmService extends GetxService {
         .replaceAll(RegExp(r'^-|-$'), '');
   }
 
-  /// Initialize the service.
+  ChatStorageService? _tryGetStorage() {
+    try {
+      return Get.find<ChatStorageService>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  LogService? _tryGetLog() {
+    try {
+      return Get.find<LogService>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  WakelockService? _tryGetWakelock() {
+    try {
+      return Get.find<WakelockService>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  InferenceEngine _createEngine(EngineType type) {
+    final factory = _engineFactory;
+    if (factory != null) return factory(type);
+    return LlamaDartInferenceEngine(engineType: type);
+  }
+
+  /// Initialize the service and sync persisted engine selection.
   Future<LlmService> init() async {
-    // Backend is created fresh per loadModel() call — no init needed here
+    final storage = _tryGetStorage();
+    final type = storage?.engineType ?? EngineType.standard;
+    activeEngineType.value = type;
+    engineCapabilities.value = EngineCapabilities.forEngine(type);
     return this;
+  }
+
+  /// Inspect a local GGUF model header without loading its weights into RAM.
+  Future<ModelInspectionResult> inspectModel(
+    String path, {
+    EngineType? engineType,
+    int? contextSize,
+    int? deviceRamBytes,
+  }) {
+    final storage = _tryGetStorage();
+    final type = engineType ?? storage?.engineType ?? activeEngineType.value;
+    final ctx = contextSize ??
+        (type == EngineType.edge
+            ? (storage?.edgeContextSize ?? 512)
+            : (storage?.contextSize ?? (Platform.isAndroid || Platform.isIOS ? 1024 : 2048)));
+    final inspectorEngine = _createEngine(type);
+    return inspectorEngine.inspectModel(
+      path,
+      contextSize: ctx,
+      deviceRamBytes: deviceRamBytes,
+    );
+  }
+
+  /// Refresh live runtime statistics from the active engine.
+  Future<EngineRuntimeStats> refreshRuntimeStats() async {
+    final engine = _activeEngine;
+    if (engine == null) {
+      final empty = EngineRuntimeStats(engineType: activeEngineType.value);
+      runtimeStats.value = empty;
+      return empty;
+    }
+    final stats = await engine.getRuntimeStatistics();
+    runtimeStats.value = stats;
+    return stats;
   }
 
   /// Cancel an in-progress model load.
@@ -58,170 +148,222 @@ class LlmService extends GetxService {
     _loadingCancelled = true;
   }
 
-  /// Load a GGUF model from [path] with progress tracking.
-  Future<void> loadModel(String path) async {
-    LogService? log;
-    try { log = Get.find<LogService>(); } catch (_) {}
+  /// Load a GGUF model from [path] using the selected [engineType] (or stored preference).
+  /// Calls are serialized so concurrent loads cannot corrupt native state.
+  Future<void> loadModel(String path, {EngineType? engineType}) async {
+    final previous = _activeLoadOp;
+    if (previous != null) {
+      _loadingCancelled = true;
+      try {
+        await previous;
+      } catch (_) {}
+    }
 
-    // Verify file exists first
+    final op = _loadModelInternal(path, engineType: engineType);
+    _activeLoadOp = op;
+    try {
+      await op;
+    } finally {
+      if (identical(_activeLoadOp, op)) {
+        _activeLoadOp = null;
+      }
+    }
+  }
+
+  Future<void> _loadModelInternal(
+    String path, {
+    EngineType? engineType,
+  }) async {
+    final log = _tryGetLog();
+    final storage = _tryGetStorage();
+    final wakelockService = _tryGetWakelock();
+
     final file = File(path);
     if (!await file.exists()) {
       log?.error('Model file not found: $path', source: 'LLM');
-      throw Exception('Model file not found: $path');
+      throw Exception('Model file not found.');
     }
 
     final filename = p.basename(path);
-    log?.info('Loading model: $filename', source: 'LLM');
+    final selectedEngineType =
+        engineType ?? storage?.engineType ?? activeEngineType.value;
+
+    log?.info(
+      'Loading model: $filename (engine=${selectedEngineType.storageValue})',
+      source: 'LLM',
+    );
 
     _loadingCancelled = false;
     isLoadingModel.value = true;
     loadingProgress.value = 0.0;
-    loadingStatusMsg.value = 'Preparing...';
+    loadingStatusMsg.value = 'Inspecting model header...';
 
-    // Enable wake lock during model loading (heavy memory operation)
-    WakelockService? wakelockService;
-    try {
-      wakelockService = Get.find<WakelockService>();
-    } catch (_) {}
-
-    // Unload previous if any — MUST fully tear down engine + backend
-    if (_engine != null || isLoaded.value) {
+    // Stop active generation and tear down previous engine first.
+    await stopGeneration();
+    if (_activeEngine != null || isLoaded.value) {
       loadingStatusMsg.value = 'Unloading previous model...';
       loadingProgress.value = 0.05;
       await _fullTeardown();
-      // Give native side time to release resources
-      await Future.delayed(const Duration(milliseconds: 500));
+      await Future.delayed(const Duration(milliseconds: 150));
       if (_loadingCancelled) {
         _resetLoadingState();
         return;
       }
     }
 
-    // Fresh backend + engine for every load — prevents stale native state
-    // Wrapped in try-catch to handle SELinux crashes on Android where
-    // ggml_backend_load_all() attempts to scan '/' which is denied.
-    try {
-      _backend = LlamaBackend();
-      _engine = LlamaEngine(_backend!);
-    } catch (e) {
-      _backend = null;
-      _engine = null;
-      _resetLoadingState();
-      log?.error('Engine init failed: $e', source: 'LLM');
-      throw Exception(
-        'Failed to initialize AI engine. '
-        'This may be a device compatibility issue. '
-        'Error: $e',
-      );
-    }
+    // Hold wake lock throughout model loading on mobile.
+    await wakelockService?.enableForInference(
+      modelName: p.basenameWithoutExtension(path),
+      holder: _wakelockHolder,
+    );
 
+    Timer? progressTimer;
     try {
-      loadingStatusMsg.value = 'Loading into memory...';
+      // Pre-load GGUF header inspection (fast sequential metadata read).
+      final inspection = await inspectModel(
+        path,
+        engineType: selectedEngineType,
+      );
+      lastInspection.value = inspection;
+      if (!inspection.isValidGguf) {
+        throw Exception(
+          inspection.compatibilityNote.isNotEmpty
+              ? inspection.compatibilityNote
+              : 'Invalid GGUF model file.',
+        );
+      }
+
+      if (_loadingCancelled) {
+        _resetLoadingState();
+        return;
+      }
+
+      final config = _buildLoadConfig(selectedEngineType, storage);
+      final engine = _createEngine(selectedEngineType);
+      await engine.initialize();
+      _activeEngine = engine;
+      activeEngineType.value = selectedEngineType;
+      engineCapabilities.value = engine.getCapabilities();
+
+      final sizeGb = (inspection.fileSizeBytes / (1024 * 1024 * 1024))
+          .toStringAsFixed(1);
+      loadingStatusMsg.value = selectedEngineType == EngineType.edge
+          ? 'Edge Engine: loading $sizeGb GB (ctx=${config.contextSize}, ub=${config.microBatchSize})...'
+          : 'Loading $sizeGb GB into memory...';
       loadingProgress.value = 0.1;
 
-      // Get file size for display
-      final fileSize = await file.length();
-      final sizeGb = (fileSize / (1024 * 1024 * 1024)).toStringAsFixed(1);
-      loadingStatusMsg.value = 'Loading $sizeGb GB into memory...';
-
-      // Start a timer to animate progress while loading
-      Timer? progressTimer;
-      progressTimer = Timer.periodic(const Duration(milliseconds: 300), (
-        timer,
-      ) {
+      // Synthetic visual animation while native loadModel blocks.
+      // Explicitly not reported as exact llama.cpp percentage.
+      progressTimer = Timer.periodic(const Duration(milliseconds: 300), (timer) {
         if (_loadingCancelled) {
           timer.cancel();
           return;
         }
-        // Gradually increase progress (asymptotic approach to 0.95)
         final current = loadingProgress.value;
-        if (current < 0.95) {
-          loadingProgress.value = current + (0.95 - current) * 0.04;
+        if (current < 0.92) {
+          loadingProgress.value = current + (0.92 - current) * 0.04;
         }
       });
 
-      if (_loadingCancelled) {
-        progressTimer.cancel();
-        await _fullTeardown();
-        _resetLoadingState();
-        return;
-      }
-
-      // Use smaller context on Android to prevent OOM kills.
-      // Desktop can handle 2048, but Android devices with limited RAM
-      // need 1024 to avoid the Low Memory Killer (LMK).
-      final contextSize = Platform.isAndroid ? 1024 : 2048;
-
-      // Map the string backend to GpuBackend enum
-      final storage = Get.find<ChatStorageService>();
-      GpuBackend parsedBackend;
-      switch (storage.backendType) {
-        case 'vulkan':
-          parsedBackend = GpuBackend.vulkan;
-          break;
-        case 'opencl':
-          parsedBackend = GpuBackend.opencl;
-          break;
-        default:
-          parsedBackend = GpuBackend.cpu;
-      }
-
-      // Read gpu layers
-      final userGpuLayers = storage.gpuLayers;
-
-      // Optimize threads: 4 for both generation and batch processing to keep memory stable.
-      final params = ModelParams(
-        contextSize: contextSize,
-        gpuLayers: userGpuLayers, 
-        preferredBackend: parsedBackend,
-        numberOfThreads: Platform.numberOfProcessors > 4 ? 4 : 0, 
-        numberOfThreadsBatch: Platform.numberOfProcessors > 4 ? 4 : 0,
+      log?.info(
+        'Engine=${selectedEngineType.storageValue}, backend=${config.preferredBackend.name}, '
+        'gpuLayers=${config.gpuLayers}, ctx=${config.contextSize}, '
+        'batch=${config.batchSize}, ubatch=${config.microBatchSize}, threads=${config.threads}, '
+        'arch=${inspection.architecture ?? 'unknown'}, moe=${inspection.isMoe}',
+        source: 'LLM',
       );
 
-      log?.info('Backend=$parsedBackend, GPU layers=$userGpuLayers, ctx=$contextSize, threads=${Platform.numberOfProcessors > 4 ? 4 : 0}', source: 'LLM');
-
-      await _engine!.loadModel(path, modelParams: params);
+      final stats = await engine.loadModel(path, config);
       progressTimer.cancel();
 
       if (_loadingCancelled) {
-        // User cancelled while loading — full cleanup
         await _fullTeardown();
         _resetLoadingState();
         return;
+      }
+
+      runtimeStats.value = stats;
+      if (stats.usedCpuFallback) {
+        log?.warn(
+          'GPU backend failed; automatically fell back to CPU.',
+          source: 'LLM',
+        );
       }
 
       loadingProgress.value = 1.0;
       loadingStatusMsg.value = 'Ready!';
       isLoaded.value = true;
       loadedModelPath.value = path;
-      log?.info('Model loaded successfully: $filename', source: 'LLM');
+      log?.info(
+        'Model loaded: $filename in ${stats.loadMs.toStringAsFixed(0)} ms '
+        '(backend=${stats.backendName}, gpuLayers=${stats.resolvedGpuLayers})',
+        source: 'LLM',
+      );
 
-      // Enable wake lock for inference on mobile (keeps app from being killed)
-      final modelName = p.basenameWithoutExtension(path);
-      await wakelockService?.enableForInference(modelName: modelName);
-
-      // Brief delay to show 100%
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Future.delayed(const Duration(milliseconds: 200));
     } catch (e) {
+      progressTimer?.cancel();
       isLoaded.value = false;
       loadedModelPath.value = '';
       await _fullTeardown();
+      await wakelockService?.disable(holder: _wakelockHolder);
       log?.error('Model load failed: $e', source: 'LLM');
 
-      // Provide a clearer error message for common Android failures
       if (Platform.isAndroid) {
         final errStr = e.toString().toLowerCase();
         if (errStr.contains('memory') || errStr.contains('alloc')) {
           throw Exception(
             'Not enough RAM to load this model. '
-            'Try a smaller model (e.g. Gemma 2 2B at 1.6 GB).',
+            'Try a smaller model or enable Edge Engine (Experimental) in Settings.',
           );
         }
       }
       rethrow;
     } finally {
+      progressTimer?.cancel();
       _resetLoadingState();
     }
+  }
+
+  EngineLoadConfig _buildLoadConfig(
+    EngineType type,
+    ChatStorageService? storage,
+  ) {
+    final defaultCtx =
+        (Platform.isAndroid || Platform.isIOS) ? 1024 : 2048;
+
+    if (type == EngineType.edge) {
+      return EngineLoadConfig(
+        engineType: EngineType.edge,
+        contextSize: (storage?.edgeContextSize ?? 512).clamp(256, 4096),
+        batchSize: (storage?.edgeBatchSize ?? 128).clamp(16, 1024),
+        microBatchSize: (storage?.edgeMicroBatchSize ?? 32).clamp(8, 256),
+        threads: (storage?.edgeThreads ?? 2).clamp(1, 16),
+        gpuLayers: 0,
+        preferredBackend: GpuBackend.cpu,
+        enableCpuFallback: true,
+        enableMemoryAwareGuard: true,
+      );
+    }
+
+    final backendStr = storage?.backendType ?? 'cpu';
+    final parsedBackend = switch (backendStr) {
+      'vulkan' => GpuBackend.vulkan,
+      'opencl' => GpuBackend.opencl,
+      _ => GpuBackend.cpu,
+    };
+
+    return EngineLoadConfig(
+      engineType: EngineType.standard,
+      contextSize: (storage?.contextSize ?? defaultCtx).clamp(256, 16384),
+      batchSize: 256,
+      microBatchSize: 64,
+      threads: Platform.numberOfProcessors > 4 ? 4 : 0,
+      gpuLayers: storage?.gpuLayers ?? 0,
+      preferredBackend: parsedBackend,
+      enableCpuFallback: true,
+      enableMemoryAwareGuard: false,
+    );
   }
 
   void _resetLoadingState() {
@@ -232,7 +374,6 @@ class LlmService extends GetxService {
   }
 
   /// Tokens/patterns the model may emit that should be stripped from output.
-  /// Covers ChatML, Llama, Gemma, Phi, Mistral, and other common formats.
   static final _stopPatterns = RegExp(
     r'<\|end\|>'
     r'|<\|eot_id\|>'
@@ -252,213 +393,240 @@ class LlmService extends GetxService {
     r'|\[end\]',
   );
 
-  /// Pattern that signals the model is hallucinating a new user turn — stop immediately.
+  /// Pattern signaling the model is hallucinating a new user turn.
   static final _userTurnPattern = RegExp(
     r'<\|user\|>|<\|im_start\|>\s*user|<start_of_turn>\s*user|\[INST\]',
   );
 
-  /// Generate a streaming response.
-  /// [messages] is a list of {role, content} maps.
-  /// [systemPrompt] is prepended as a system message.
-  /// Returns a Stream of String tokens.
+  /// Convert legacy `{role, content}` maps to [LlamaChatMessage] objects.
+  static List<LlamaChatMessage> toChatMessages(
+    List<Map<String, String>> messages, {
+    String? systemPrompt,
+  }) {
+    final result = <LlamaChatMessage>[];
+    if (systemPrompt != null && systemPrompt.trim().isNotEmpty) {
+      result.add(
+        LlamaChatMessage.fromText(
+          role: LlamaChatRole.system,
+          text: systemPrompt.trim(),
+        ),
+      );
+    }
+    for (final msg in messages) {
+      final role = switch (msg['role'] ?? 'user') {
+        'system' || 'developer' => LlamaChatRole.system,
+        'assistant' => LlamaChatRole.assistant,
+        'tool' => LlamaChatRole.tool,
+        _ => LlamaChatRole.user,
+      };
+      result.add(
+        LlamaChatMessage.fromText(
+          role: role,
+          text: msg['content'] ?? '',
+        ),
+      );
+    }
+    return result;
+  }
+
+  /// Backwards-compatible chat generation wrapper that now properly uses
+  /// the GGUF's embedded chat template and respects [temperature].
   Stream<String> generate({
     required List<Map<String, String>> messages,
     String? systemPrompt,
     double temperature = 0.7,
+    int? maxTokens,
   }) async* {
-    if (_engine == null || !isLoaded.value) {
-      throw StateError('No model loaded. Call loadModel() first.');
-    }
-    if (isGenerating.value) {
-      throw StateError('Another generation is already in progress.');
-    }
+    final chatMessages = toChatMessages(messages, systemPrompt: systemPrompt);
+    final isLowBit = lastInspection.value?.isLowBitQuant ?? false;
+    final params = GenerationParams(
+      temp: temperature,
+      penalty: isLowBit ? 1.15 : 1.1,
+      maxTokens: maxTokens ?? 4096,
+    );
 
-    isGenerating.value = true;
-    tokensPerSecond.value = 0.0;
-    final stopwatch = Stopwatch()..start();
-    int tokenCount = 0;
-
-    // Buffer to detect multi-token stop sequences
     String buffer = '';
+    await for (final chunk in generateChatCompletionChunks(
+      messages: chatMessages,
+      params: params,
+    )) {
+      buffer += chunk.text;
 
-    try {
-      // Build the full prompt from messages
-      final prompt = _buildPrompt(messages, systemPrompt);
-
-      await for (final token in _engine!.generate(prompt)) {
-        tokenCount++;
-        if (stopwatch.elapsedMilliseconds > 0) {
-          tokensPerSecond.value =
-              tokenCount / (stopwatch.elapsedMilliseconds / 1000);
-        }
-
-        // Accumulate into buffer for stop-pattern detection
-        buffer += token;
-
-        // Check if model is hallucinating a user turn — stop immediately
-        if (_userTurnPattern.hasMatch(buffer)) {
-          final cleaned = buffer
-              .replaceAll(_stopPatterns, '')
-              .replaceAll(_userTurnPattern, '')
-              .trim();
-          if (cleaned.isNotEmpty) {
-            yield cleaned;
-          }
-          break;
-        }
-
-        // Check if buffer contains any stop pattern
-        if (_stopPatterns.hasMatch(buffer)) {
-          // Yield everything before the stop pattern, then stop
-          final cleaned = buffer.replaceAll(_stopPatterns, '').trim();
-          if (cleaned.isNotEmpty) {
-            yield cleaned;
-          }
-          break;
-        }
-
-        // If buffer is getting long enough that we know it's safe, flush it
-        // Keep last 30 chars to detect split stop sequences
-        if (buffer.length > 40) {
-          final safe = buffer.substring(0, buffer.length - 30);
-          buffer = buffer.substring(buffer.length - 30);
-          yield safe;
-        }
-      }
-
-      // Flush any remaining buffer (cleaning all control patterns)
-      if (buffer.isNotEmpty) {
+      if (_userTurnPattern.hasMatch(buffer)) {
         final cleaned = buffer
             .replaceAll(_stopPatterns, '')
             .replaceAll(_userTurnPattern, '')
             .trim();
-        if (cleaned.isNotEmpty) {
-          yield cleaned;
-        }
+        if (cleaned.isNotEmpty) yield cleaned;
+        await _activeEngine?.cancel();
+        break;
       }
-    } finally {
-      stopwatch.stop();
-      lastGenerationTokens.value = tokenCount;
-      lastGenerationSpeed.value = tokensPerSecond.value;
-      isGenerating.value = false;
+
+      if (_stopPatterns.hasMatch(buffer)) {
+        final cleaned = buffer.replaceAll(_stopPatterns, '').trim();
+        if (cleaned.isNotEmpty) yield cleaned;
+        await _activeEngine?.cancel();
+        break;
+      }
+
+      if (buffer.length > 40) {
+        final safe = buffer.substring(0, buffer.length - 30);
+        buffer = buffer.substring(buffer.length - 30);
+        yield safe;
+      }
+    }
+
+    if (buffer.isNotEmpty) {
+      final cleaned = buffer
+          .replaceAll(_stopPatterns, '')
+          .replaceAll(_userTurnPattern, '')
+          .trim();
+      if (cleaned.isNotEmpty) yield cleaned;
     }
   }
 
-  /// Generate a chat completion using llamadart's chat-template API.
+  /// Generate a chat completion returning text deltas (backwards compatible).
   Stream<String> generateChatCompletion({
     required List<LlamaChatMessage> messages,
     GenerationParams params = const GenerationParams(),
   }) async* {
-    if (_engine == null || !isLoaded.value) {
+    await for (final chunk in generateChatCompletionChunks(
+      messages: messages,
+      params: params,
+    )) {
+      yield chunk.text;
+    }
+  }
+
+  /// Unified streaming chat generation exposing both text deltas and finishReason.
+  /// Uses generation run IDs so cancelling or overlapping streams cannot
+  /// corrupt [isGenerating] or metrics belonging to a newer generation.
+  Stream<GenerationChunk> generateChatCompletionChunks({
+    required List<LlamaChatMessage> messages,
+    GenerationParams params = const GenerationParams(),
+  }) async* {
+    final engine = _activeEngine;
+    if (engine == null || !isLoaded.value) {
       throw StateError('No model loaded. Call loadModel() first.');
     }
-    if (isGenerating.value) {
+    if (_activeGenerationId != null) {
       throw StateError('Another generation is already in progress.');
     }
+
+    final genId = ++_generationSeq;
+    _activeGenerationId = genId;
+    _stopRequested = false;
+    final doneCompleter = Completer<void>();
+    _activeGenDone = doneCompleter;
 
     isGenerating.value = true;
     tokensPerSecond.value = 0.0;
     final stopwatch = Stopwatch()..start();
     int tokenCount = 0;
+    double ttftMs = 0;
+    String finishReason = 'stop';
 
     try {
-      await for (final chunk in _engine!.create(
-        messages,
-        params: params,
-        toolChoice: ToolChoice.none,
+      await for (final chunk in engine.generate(
+        GenerationRequest(messages: messages, params: params),
       )) {
-        final choice = chunk.choices.isNotEmpty ? chunk.choices.first : null;
-        final content = choice?.delta.content;
-        if (content == null || content.isEmpty) continue;
+        if (_stopRequested || _activeGenerationId != genId) {
+          finishReason = 'stop';
+          await engine.cancel();
+          break;
+        }
+        if (chunk.finishReason != null && chunk.finishReason!.isNotEmpty) {
+          finishReason = chunk.finishReason!;
+        }
+        if (chunk.text.isEmpty) continue;
 
         tokenCount++;
-        if (stopwatch.elapsedMilliseconds > 0) {
-          tokensPerSecond.value =
-              tokenCount / (stopwatch.elapsedMilliseconds / 1000);
+        if (tokenCount == 1) {
+          ttftMs = stopwatch.elapsedMilliseconds.toDouble();
+          lastTtftMs.value = ttftMs;
         }
-        yield content;
+        final elapsedSec = stopwatch.elapsedMilliseconds / 1000.0;
+        if (elapsedSec > 0) {
+          tokensPerSecond.value = tokenCount / elapsedSec;
+        }
+        yield chunk;
       }
     } finally {
       stopwatch.stop();
-      lastGenerationTokens.value = tokenCount;
-      lastGenerationSpeed.value = tokensPerSecond.value;
-      isGenerating.value = false;
+      if (_activeGenerationId == genId) {
+        lastGenerationTokens.value = tokenCount;
+        lastGenerationSpeed.value = tokensPerSecond.value;
+        lastFinishReason.value = finishReason;
+        if (ttftMs > 0) lastTtftMs.value = ttftMs;
+        _activeGenerationId = null;
+        _stopRequested = false;
+        isGenerating.value = false;
+        unawaited(refreshRuntimeStats());
+      }
+      if (!doneCompleter.isCompleted) {
+        doneCompleter.complete();
+      }
+      if (identical(_activeGenDone, doneCompleter)) {
+        _activeGenDone = null;
+      }
     }
   }
 
   Future<int> countTokens(String text) async {
-    if (_engine == null || !isLoaded.value) return 0;
+    final engine = _activeEngine;
+    if (engine == null || !isLoaded.value) return 0;
     try {
-      return await _engine!.getTokenCount(text);
+      return await engine.countTokens(text);
     } catch (_) {
       return 0;
     }
   }
 
-  /// Stop ongoing generation.
+  /// Stop ongoing generation and await stream teardown so the next generation
+  /// cannot race against the dying stream.
   Future<void> stopGeneration() async {
-    _generateSub?.cancel();
-    _generateSub = null;
-    _engine?.cancelGeneration();
-    isGenerating.value = false;
+    final done = _activeGenDone;
+    if (_activeGenerationId == null && done == null) {
+      isGenerating.value = false;
+      return;
+    }
+    _stopRequested = true;
+    await _activeEngine?.cancel();
+    if (done != null && !done.isCompleted) {
+      try {
+        await done.future.timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
   }
 
-  /// Full native teardown — dispose engine AND backend to prevent stale state.
+  /// Full native teardown — dispose engine & backend deterministically.
   Future<void> _fullTeardown() async {
-    if (_engine != null) {
+    final engine = _activeEngine;
+    _activeEngine = null;
+    if (engine != null) {
       try {
-        await _engine!.dispose();
-      } catch (_) {
-        // Engine may already be in broken state — ignore
-      }
-      _engine = null;
+        await engine.unloadModel();
+      } catch (_) {}
+      try {
+        await engine.dispose();
+      } catch (_) {}
     }
-    // Also destroy the backend — it can't be reused after engine disposal
-    _backend = null;
     isLoaded.value = false;
     loadedModelPath.value = '';
     tokensPerSecond.value = 0.0;
+    runtimeStats.value = EngineRuntimeStats(engineType: activeEngineType.value);
   }
 
-  /// Unload the current model and free memory.
+  /// Unload the current model and release the LLM wake lock hold.
   Future<void> unloadModel() async {
+    await stopGeneration();
     await _fullTeardown();
-
-    // Disable wake lock when model is unloaded
-    try {
-      final wakelockService = Get.find<WakelockService>();
-      await wakelockService.disable();
-    } catch (_) {}
-  }
-
-  /// Build a single prompt string from chat messages.
-  String _buildPrompt(
-    List<Map<String, String>> messages,
-    String? systemPrompt,
-  ) {
-    final buffer = StringBuffer();
-
-    if (systemPrompt != null && systemPrompt.isNotEmpty) {
-      buffer.writeln('<|system|>');
-      buffer.writeln(systemPrompt);
-      buffer.writeln('<|end|>');
-    }
-
-    for (final msg in messages) {
-      final role = msg['role'] ?? 'user';
-      final content = msg['content'] ?? '';
-      buffer.writeln('<|$role|>');
-      buffer.writeln(content);
-      buffer.writeln('<|end|>');
-    }
-
-    buffer.writeln('<|assistant|>');
-    return buffer.toString();
+    await _tryGetWakelock()?.disable(holder: _wakelockHolder);
   }
 
   @override
   void onClose() {
-    unloadModel();
+    unawaited(unloadModel());
     super.onClose();
   }
 }
