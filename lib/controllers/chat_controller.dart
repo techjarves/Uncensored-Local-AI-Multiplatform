@@ -8,6 +8,7 @@ import '../models/chat_model.dart';
 import '../models/message_model.dart';
 import '../services/chat_storage_service.dart';
 import '../services/llm_service.dart';
+import '../services/log_service.dart';
 
 class ChatController extends GetxController {
   final LlmService _llm = Get.find<LlmService>();
@@ -18,6 +19,15 @@ class ChatController extends GetxController {
   final isGenerating = false.obs;
   final streamedResponse = ''.obs;
   final temperature = 0.7.obs;
+
+  // ── Isolated streaming observables (avoid chats.refresh() per token) ──
+  final streamingText = ''.obs;
+  final streamingChatId = RxnString();
+  final streamingMessageKey = RxnString();
+
+  /// Per-message generation speed (tokens/sec), kept in memory so old chats
+  /// never display a stale global speed from another chat or API call.
+  final messageSpeeds = <String, double>{}.obs;
 
   /// Active chat's system prompt (kept separate from [globalSystemPrompt]).
   final systemPrompt = ''.obs;
@@ -35,6 +45,37 @@ class ChatController extends GetxController {
     r'|<end_of_turn>|<start_of_turn>|<\|assistant\|>|<\|user\|>|<\|system\|>'
     r'|<\|pad\|>|</s>|<s>|\[INST\]|\[/INST\]|\[end\]',
   );
+
+  /// Stable in-memory key for a message without altering Hive schema.
+  static String keyForMessage(MessageModel msg) =>
+      '${msg.role.name}_${msg.timestamp.microsecondsSinceEpoch}';
+
+  double? speedForMessage(MessageModel msg) => messageSpeeds[keyForMessage(msg)];
+
+  bool isMessageStreaming(String? chatId, MessageModel msg) =>
+      isGenerating.value &&
+      streamingChatId.value == chatId &&
+      streamingMessageKey.value == keyForMessage(msg);
+
+  LogService? _tryGetLog() {
+    try {
+      return Get.find<LogService>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _safeSnackbar(String title, String message) {
+    if (Get.context == null) return;
+    try {
+      Get.snackbar(
+        title,
+        message,
+        snackPosition: SnackPosition.BOTTOM,
+        duration: const Duration(seconds: 3),
+      );
+    } catch (_) {}
+  }
 
   @override
   void onInit() {
@@ -93,6 +134,12 @@ class ChatController extends GetxController {
     if (_generatingChatId == id) {
       await stopGeneration();
     }
+    final target = chats.firstWhereOrNull((c) => c.id == id);
+    if (target != null) {
+      for (final m in target.messages) {
+        messageSpeeds.remove(keyForMessage(m));
+      }
+    }
     chats.removeWhere((c) => c.id == id);
     await _storage.deleteChat(id);
     if (activeChatId.value == id) {
@@ -107,8 +154,12 @@ class ChatController extends GetxController {
   Future<void> deleteAllChats() async {
     await stopGeneration();
     chats.clear();
+    messageSpeeds.clear();
     activeChatId.value = null;
     streamedResponse.value = '';
+    streamingText.value = '';
+    streamingChatId.value = null;
+    streamingMessageKey.value = null;
     systemPrompt.value = globalSystemPrompt.value;
     await _storage.deleteAllChats();
   }
@@ -119,6 +170,27 @@ class ChatController extends GetxController {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
     if (isGenerating.value || _activeRunId != null) return;
+
+    // Guard against racing with an in-flight API server generation request.
+    if (_llm.isGenerating.value) {
+      _tryGetLog()?.warn(
+        'Blocked chat send: LLM engine is busy with another request',
+        source: 'Chat',
+      );
+      _safeSnackbar(
+        'Engine Busy',
+        'Another request is currently generating. Please wait a moment.',
+      );
+      return;
+    }
+
+    if (!_llm.isLoaded.value) {
+      _safeSnackbar(
+        'No Model Loaded',
+        'Load a model from the Models tab before sending a message.',
+      );
+      return;
+    }
 
     final chat = activeChat;
     if (chat == null) return;
@@ -152,11 +224,17 @@ class ChatController extends GetxController {
     _generatingChatId = chat.id;
     _stopRequested = false;
 
+    final aiMsg = MessageModel(role: MessageRole.assistant, content: '');
+    final aiMsgKey = keyForMessage(aiMsg);
+    chat.messages.add(aiMsg);
+
     isGenerating.value = true;
     streamedResponse.value = '';
+    streamingText.value = '';
+    streamingChatId.value = chat.id;
+    streamingMessageKey.value = aiMsgKey;
 
-    final aiMsg = MessageModel(role: MessageRole.assistant, content: '');
-    chat.messages.add(aiMsg);
+    // One-time refresh so the new assistant row mounts (no per-token refresh!).
     chats.refresh();
 
     final isLowBit = _llm.lastInspection.value?.isLowBitQuant ?? false;
@@ -167,6 +245,7 @@ class ChatController extends GetxController {
 
     final refreshWatch = Stopwatch()..start();
     final checkpointWatch = Stopwatch()..start();
+    final buf = StringBuffer();
 
     try {
       final stream = _llm.generateChatCompletionChunks(
@@ -178,13 +257,16 @@ class ChatController extends GetxController {
         if (_stopRequested || _activeRunId != runId) break;
         if (chunk.text.isEmpty) continue;
 
-        streamedResponse.value += chunk.text;
-        aiMsg.content = streamedResponse.value;
+        buf.write(chunk.text);
+        final current = buf.toString();
+        aiMsg.content = current;
 
-        // Throttle full chat list rebuilds to ~25 fps to avoid jank/battery burn.
+        // Throttle streaming Rx updates to ~25 fps so only the active bubble
+        // repaints — never calling chats.refresh() per token.
         if (refreshWatch.elapsedMilliseconds >= 40) {
           refreshWatch.reset();
-          chats.refresh();
+          streamingText.value = current;
+          streamedResponse.value = current;
         }
         // Periodic crash-resilience checkpoint every 3 seconds.
         if (checkpointWatch.elapsedMilliseconds >= 3000) {
@@ -194,14 +276,32 @@ class ChatController extends GetxController {
           }
         }
       }
-    } catch (e) {
-      if (aiMsg.content.isEmpty) {
-        aiMsg.content = '⚠ Generation failed. Please check the model and try again.';
+      // Flush final buffered text before cleanup.
+      final finalText = buf.toString();
+      if (finalText.isNotEmpty) {
+        streamingText.value = finalText;
+        streamedResponse.value = finalText;
       }
+    } catch (e, st) {
+      _tryGetLog()?.error('Chat generation failed: $e', source: 'Chat');
+      if (aiMsg.content.isEmpty) {
+        final detail = LogService.redactPaths(e.toString());
+        aiMsg.content =
+            '⚠ Generation failed: ${detail.length > 180 ? '${detail.substring(0, 180)}…' : detail}';
+      }
+      // Suppress unused stack trace lint if analyzer warns.
+      assert(st.toString().isNotEmpty);
     } finally {
       refreshWatch.stop();
       checkpointWatch.stop();
       aiMsg.content = aiMsg.content.replaceAll(_stopCleanupRegex, '').trim();
+
+      final speed = _llm.lastGenerationSpeed.value > 0
+          ? _llm.lastGenerationSpeed.value
+          : _llm.tokensPerSecond.value;
+      if (speed > 0 && aiMsg.content.isNotEmpty) {
+        messageSpeeds[aiMsgKey] = speed;
+      }
 
       if (_activeRunId == runId) {
         _activeRunId = null;
@@ -209,6 +309,9 @@ class ChatController extends GetxController {
         _stopRequested = false;
         isGenerating.value = false;
         streamedResponse.value = '';
+        streamingText.value = '';
+        streamingChatId.value = null;
+        streamingMessageKey.value = null;
       }
 
       // Only persist if the chat still exists (never resurrect a deleted chat).
@@ -249,8 +352,9 @@ class ChatController extends GetxController {
   }
 
   void updateTemperature(double temp) {
-    temperature.value = temp;
-    _storage.defaultTemperature = temp;
+    final clamped = temp.clamp(0.0, 2.0);
+    temperature.value = clamped;
+    _storage.defaultTemperature = clamped;
   }
 
   @override

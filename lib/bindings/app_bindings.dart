@@ -14,12 +14,12 @@ import '../services/wakelock_service.dart';
 class AppBindings extends Bindings {
   @override
   void dependencies() {
-    Get.lazyPut(() => LlmService(), fenix: true);
-    Get.lazyPut(() => ModelManager(), fenix: true);
-    Get.lazyPut(() => ChatStorageService(), fenix: true);
-    Get.lazyPut(() => LocalApiServerService(), fenix: true);
-    Get.lazyPut(() => WakelockService(), fenix: true);
-    Get.lazyPut(() => LogService(), fenix: true);
+    Get.put<LogService>(LogService(), permanent: true);
+    Get.put<ChatStorageService>(ChatStorageService(), permanent: true);
+    Get.put<WakelockService>(WakelockService(), permanent: true);
+    Get.put<ModelManager>(ModelManager(), permanent: true);
+    Get.put<LlmService>(LlmService(), permanent: true);
+    Get.put<LocalApiServerService>(LocalApiServerService(), permanent: true);
 
     Get.lazyPut(() => ChatController(), fenix: true);
     Get.lazyPut(() => ModelController(), fenix: true);

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'inference_engine.dart';
@@ -7,13 +8,14 @@ import 'inference_engine.dart';
 /// Pure-Dart pre-load GGUF binary header parser.
 ///
 /// Reads magic, version, metadata KV pairs, and (optionally) tensor headers
-/// sequentially via [RandomAccessFile] without mapping or loading model weights
-/// into RAM. Inspired by Smolmaxxing's pre-load MoE & quant inspection approach.
+/// sequentially via a buffered [RandomAccessFile] inside [Isolate.run] without
+/// mapping or loading model weights into RAM or stalling the UI isolate.
 class GgufInspector {
   static const int ggufMagic = 0x46554747; // 'GGUF' little-endian
   static const int _maxStringLen = 1024 * 1024; // 1 MB guard against corrupt files
   static const int _maxKvEntries = 4096;
   static const int _maxTensorEntriesToScan = 8192;
+  static const int _bufferSize = 256 * 1024; // 256 KB read-ahead buffer
 
   /// Lightweight magic-byte check used after downloads/imports.
   static Future<bool> hasValidMagic(String path) async {
@@ -35,14 +37,32 @@ class GgufInspector {
   }
 
   /// Inspect a GGUF file header without loading weights into native memory.
+  /// Runs in a background isolate with a 256 KB buffered reader so large
+  /// tokenizer arrays are skipped in milliseconds without blocking UI frames.
   static Future<ModelInspectionResult> inspect(
     String path, {
     EngineType engineType = EngineType.standard,
     int contextSize = 1024,
     int? deviceRamBytes,
-  }) async {
+  }) {
+    return Isolate.run(
+      () => _inspectSync(
+        path,
+        engineType: engineType,
+        contextSize: contextSize,
+        deviceRamBytes: deviceRamBytes,
+      ),
+    );
+  }
+
+  static ModelInspectionResult _inspectSync(
+    String path, {
+    required EngineType engineType,
+    required int contextSize,
+    required int? deviceRamBytes,
+  }) {
     final file = File(path);
-    if (!await file.exists()) {
+    if (!file.existsSync()) {
       return ModelInspectionResult(
         path: path,
         isValidGguf: false,
@@ -52,7 +72,7 @@ class GgufInspector {
       );
     }
 
-    final fileSizeBytes = await file.length();
+    final fileSizeBytes = file.lengthSync();
     if (fileSizeBytes < 24) {
       return ModelInspectionResult(
         path: path,
@@ -64,10 +84,10 @@ class GgufInspector {
       );
     }
 
-    final raf = await file.open(mode: FileMode.read);
+    final raf = file.openSync(mode: FileMode.read);
     try {
-      final reader = _GgufReader(raf, fileSizeBytes);
-      final magic = await reader.readUint32();
+      final reader = _BufferedGgufReader(raf, fileSizeBytes, _bufferSize);
+      final magic = reader.readUint32();
       if (magic != ggufMagic) {
         return ModelInspectionResult(
           path: path,
@@ -79,7 +99,7 @@ class GgufInspector {
         );
       }
 
-      final version = await reader.readUint32();
+      final version = reader.readUint32();
       if (version < 2 || version > 3) {
         return ModelInspectionResult(
           path: path,
@@ -92,8 +112,8 @@ class GgufInspector {
         );
       }
 
-      final tensorCount = await reader.readUint64();
-      final metadataCount = await reader.readUint64();
+      final tensorCount = reader.readUint64();
+      final metadataCount = reader.readUint64();
       if (tensorCount < 0 || metadataCount < 0) {
         return ModelInspectionResult(
           path: path,
@@ -124,12 +144,9 @@ class GgufInspector {
           truncatedMetadata = true;
           break;
         }
-        final key = await reader.readString();
-        final type = await reader.readUint32();
-        final value = await reader.readValue(
-          type,
-          captureLarge: key == 'tokenizer.chat_template',
-        );
+        final key = reader.readString();
+        final type = reader.readUint32();
+        final value = reader.readValue(type);
 
         if (key == 'general.architecture' && value is String) {
           architecture = value;
@@ -161,20 +178,20 @@ class GgufInspector {
       if (!truncatedMetadata && tensorCount > 0 && tensorCount <= _maxTensorEntriesToScan) {
         for (int i = 0; i < tensorCount; i++) {
           if (reader.remaining < 16) break;
-          final tensorName = await reader.readString();
-          final nDims = await reader.readUint32();
+          final tensorName = reader.readString();
+          final nDims = reader.readUint32();
           if (nDims > 8) break;
           int elements = 1;
           for (int d = 0; d < nDims; d++) {
-            final dim = await reader.readUint64();
+            final dim = reader.readUint64();
             if (dim <= 0) {
               elements = 0;
             } else if (elements > 0) {
               elements = (elements > 0x7FFFFFFFFFFFFFFF ~/ dim) ? 0 : elements * dim;
             }
           }
-          final ggmlType = await reader.readUint32();
-          await reader.readUint64(); // offset
+          final ggmlType = reader.readUint32();
+          reader.readUint64(); // offset
           final bytes = _estimateTensorBytes(elements, ggmlType);
           totalTensorBytes += bytes;
           if (tensorName.contains('_exps.weight') || tensorName.contains('_exps.')) {
@@ -254,7 +271,7 @@ class GgufInspector {
         error: e.toString(),
       );
     } finally {
-      await raf.close();
+      raf.closeSync();
     }
   }
 
@@ -388,90 +405,235 @@ class GgufInspector {
   }
 }
 
-class _GgufReader {
+class _BufferedGgufReader {
   final RandomAccessFile _raf;
   final int _length;
-  int _pos = 0;
+  final Uint8List _buf;
+  final ByteData _bd;
+  int _bufPos = 0;
+  int _bufEnd = 0;
+  int _filePos = 0;
 
-  _GgufReader(this._raf, this._length);
+  _BufferedGgufReader._(this._raf, this._length, this._buf, this._bd);
 
-  int get remaining => _length - _pos;
+  factory _BufferedGgufReader(
+    RandomAccessFile raf,
+    int length,
+    int bufferSize,
+  ) {
+    final buf = Uint8List(bufferSize);
+    return _BufferedGgufReader._(raf, length, buf, ByteData.sublistView(buf));
+  }
 
-  Future<Uint8List> _readBytes(int count) async {
+  int get remaining => _length - _filePos;
+
+  void _ensureAvailable(int count) {
     if (count < 0 || count > remaining) {
-      throw FormatException('Unexpected EOF while reading GGUF ($count bytes at $_pos)');
+      throw FormatException(
+        'Unexpected EOF while reading GGUF ($count bytes at $_filePos)',
+      );
     }
-    final bytes = await _raf.read(count);
-    if (bytes.length != count) {
-      throw FormatException('Truncated GGUF read (got ${bytes.length}, expected $count)');
+    final available = _bufEnd - _bufPos;
+    if (available >= count) return;
+
+    if (available > 0 && _bufPos > 0) {
+      _buf.setRange(0, available, _buf, _bufPos);
     }
-    _pos += count;
-    return bytes;
+    _bufPos = 0;
+    _bufEnd = available;
+
+    while (_bufEnd < count) {
+      final read = _raf.readIntoSync(_buf, _bufEnd, _buf.length);
+      if (read <= 0) {
+        throw FormatException(
+          'Truncated GGUF read (got $_bufEnd, expected $count)',
+        );
+      }
+      _bufEnd += read;
+    }
   }
 
-  Future<void> _skip(int count) async {
+  Uint8List _readBytesLarge(int count) {
     if (count < 0 || count > remaining) {
-      throw FormatException('Unexpected EOF while skipping GGUF ($count bytes at $_pos)');
+      throw FormatException(
+        'Unexpected EOF while reading GGUF ($count bytes at $_filePos)',
+      );
     }
-    await _raf.setPosition(_pos + count);
-    _pos += count;
+    final out = Uint8List(count);
+    final available = _bufEnd - _bufPos;
+    int offset = 0;
+    if (available > 0) {
+      final toCopy = available < count ? available : count;
+      out.setRange(0, toCopy, _buf, _bufPos);
+      _bufPos += toCopy;
+      offset += toCopy;
+    }
+    while (offset < count) {
+      final read = _raf.readIntoSync(out, offset, count);
+      if (read <= 0) {
+        throw FormatException(
+          'Truncated GGUF read (got $offset, expected $count)',
+        );
+      }
+      offset += read;
+    }
+    _filePos += count;
+    return out;
   }
 
-  Future<int> readUint32() async {
-    final bd = ByteData.sublistView(await _readBytes(4));
-    return bd.getUint32(0, Endian.little);
+  void _skip(int count) {
+    if (count < 0 || count > remaining) {
+      throw FormatException(
+        'Unexpected EOF while skipping GGUF ($count bytes at $_filePos)',
+      );
+    }
+    if (count == 0) return;
+
+    final available = _bufEnd - _bufPos;
+    if (count <= available) {
+      _bufPos += count;
+      _filePos += count;
+      return;
+    }
+
+    _filePos += count;
+    _bufPos = 0;
+    _bufEnd = 0;
+    _raf.setPositionSync(_filePos);
   }
 
-  Future<int> readUint64() async {
-    final bd = ByteData.sublistView(await _readBytes(8));
-    return bd.getUint64(0, Endian.little);
+  int readUint8() {
+    _ensureAvailable(1);
+    final v = _buf[_bufPos];
+    _bufPos += 1;
+    _filePos += 1;
+    return v;
   }
 
-  Future<String> readString({bool skipContent = false}) async {
-    final len = await readUint64();
-    if (len > GgufInspector._maxStringLen) {
+  int readInt8() {
+    _ensureAvailable(1);
+    final v = _bd.getInt8(_bufPos);
+    _bufPos += 1;
+    _filePos += 1;
+    return v;
+  }
+
+  int readUint16() {
+    _ensureAvailable(2);
+    final v = _bd.getUint16(_bufPos, Endian.little);
+    _bufPos += 2;
+    _filePos += 2;
+    return v;
+  }
+
+  int readInt16() {
+    _ensureAvailable(2);
+    final v = _bd.getInt16(_bufPos, Endian.little);
+    _bufPos += 2;
+    _filePos += 2;
+    return v;
+  }
+
+  int readUint32() {
+    _ensureAvailable(4);
+    final v = _bd.getUint32(_bufPos, Endian.little);
+    _bufPos += 4;
+    _filePos += 4;
+    return v;
+  }
+
+  int readInt32() {
+    _ensureAvailable(4);
+    final v = _bd.getInt32(_bufPos, Endian.little);
+    _bufPos += 4;
+    _filePos += 4;
+    return v;
+  }
+
+  double readFloat32() {
+    _ensureAvailable(4);
+    final v = _bd.getFloat32(_bufPos, Endian.little);
+    _bufPos += 4;
+    _filePos += 4;
+    return v;
+  }
+
+  int readUint64() {
+    _ensureAvailable(8);
+    final v = _bd.getUint64(_bufPos, Endian.little);
+    _bufPos += 8;
+    _filePos += 8;
+    return v;
+  }
+
+  int readInt64() {
+    _ensureAvailable(8);
+    final v = _bd.getInt64(_bufPos, Endian.little);
+    _bufPos += 8;
+    _filePos += 8;
+    return v;
+  }
+
+  double readFloat64() {
+    _ensureAvailable(8);
+    final v = _bd.getFloat64(_bufPos, Endian.little);
+    _bufPos += 8;
+    _filePos += 8;
+    return v;
+  }
+
+  String readString({bool skipContent = false}) {
+    final len = readUint64();
+    if (len < 0 || len > GgufInspector._maxStringLen) {
       throw FormatException('GGUF string too large: $len bytes');
     }
     if (skipContent) {
-      await _skip(len);
+      _skip(len);
       return '';
     }
-    final bytes = await _readBytes(len);
+    if (len == 0) return '';
+    if (len <= _buf.length) {
+      _ensureAvailable(len);
+      final s = utf8.decode(
+        Uint8List.sublistView(_buf, _bufPos, _bufPos + len),
+        allowMalformed: true,
+      );
+      _bufPos += len;
+      _filePos += len;
+      return s;
+    }
+    final bytes = _readBytesLarge(len);
     return utf8.decode(bytes, allowMalformed: true);
   }
 
   static const int _maxArrayDepth = 4;
 
-  Future<Object?> readValue(
-    int type, {
-    bool captureLarge = false,
-    int depth = 0,
-  }) async {
+  Object? readValue(int type, {int depth = 0}) {
     if (depth > _maxArrayDepth) {
       throw const FormatException('GGUF metadata array nesting too deep');
     }
     switch (type) {
       case 0: // UINT8
-        return (await _readBytes(1))[0];
+        return readUint8();
       case 1: // INT8
-        return ByteData.sublistView(await _readBytes(1)).getInt8(0);
+        return readInt8();
       case 2: // UINT16
-        return ByteData.sublistView(await _readBytes(2)).getUint16(0, Endian.little);
+        return readUint16();
       case 3: // INT16
-        return ByteData.sublistView(await _readBytes(2)).getInt16(0, Endian.little);
+        return readInt16();
       case 4: // UINT32
         return readUint32();
       case 5: // INT32
-        return ByteData.sublistView(await _readBytes(4)).getInt32(0, Endian.little);
+        return readInt32();
       case 6: // FLOAT32
-        return ByteData.sublistView(await _readBytes(4)).getFloat32(0, Endian.little);
+        return readFloat32();
       case 7: // BOOL
-        return (await _readBytes(1))[0] != 0;
+        return readUint8() != 0;
       case 8: // STRING
         return readString(skipContent: false);
       case 9: // ARRAY
-        final elemType = await readUint32();
-        final count = await readUint64();
+        final elemType = readUint32();
+        final count = readUint64();
         if (count < 0) {
           throw const FormatException('Invalid negative/overflowed GGUF array count');
         }
@@ -480,23 +642,27 @@ class _GgufReader {
           if (count > remaining ~/ fixedSize) {
             throw FormatException('GGUF array exceeds remaining file ($count * $fixedSize)');
           }
-          await _skip(fixedSize * count);
+          _skip(fixedSize * count);
+        } else if (elemType == 8) {
+          // Each GGUF string element is at least an 8-byte uint64 length prefix.
+          if (count > remaining ~/ 8) {
+            throw FormatException('GGUF string array exceeds remaining file ($count entries)');
+          }
+          for (int i = 0; i < count; i++) {
+            readString(skipContent: true);
+          }
         } else {
           for (int i = 0; i < count; i++) {
-            if (elemType == 8) {
-              await readString(skipContent: true);
-            } else {
-              await readValue(elemType, depth: depth + 1);
-            }
+            readValue(elemType, depth: depth + 1);
           }
         }
         return null;
       case 10: // UINT64
         return readUint64();
       case 11: // INT64
-        return ByteData.sublistView(await _readBytes(8)).getInt64(0, Endian.little);
+        return readInt64();
       case 12: // FLOAT64
-        return ByteData.sublistView(await _readBytes(8)).getFloat64(0, Endian.little);
+        return readFloat64();
       default:
         throw FormatException('Unknown GGUF metadata value type: $type');
     }

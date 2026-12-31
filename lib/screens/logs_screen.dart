@@ -15,6 +15,18 @@ class LogsScreen extends StatefulWidget {
 class _LogsScreenState extends State<LogsScreen> {
   String _activeFilter = 'ALL';
 
+  void _copyLogs(LogService logService) {
+    if (logService.logs.isEmpty) return;
+    final text = logService.exportAll();
+    Clipboard.setData(ClipboardData(text: text));
+    Get.snackbar(
+      'Logs Copied',
+      'Paths and tokens redacted before copying.',
+      snackPosition: SnackPosition.BOTTOM,
+      duration: const Duration(seconds: 2),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final logService = Get.find<LogService>();
@@ -53,79 +65,167 @@ class _LogsScreenState extends State<LogsScreen> {
                     ),
                   ),
                   const Spacer(),
-                  IconButton(
-                    icon: Icon(Icons.copy_rounded, size: 20, color: context.textM),
-                    tooltip: 'Copy all logs',
-                    onPressed: () {
-                      final text = logService.exportAll();
-                      Clipboard.setData(ClipboardData(text: text));
-                      Get.snackbar(
-                        'Copied',
-                        'Logs copied (local paths redacted).',
-                        snackPosition: SnackPosition.BOTTOM,
-                        duration: const Duration(seconds: 2),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.delete_outline_rounded,
-                        size: 20, color: context.textM),
-                    tooltip: 'Clear logs',
-                    onPressed: () => _confirmClear(context, logService),
-                  ),
+                  Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return IconButton(
+                      icon: Icon(
+                        Icons.copy_rounded,
+                        size: 20,
+                        color: empty ? context.textD : context.textM,
+                      ),
+                      tooltip: 'Copy redacted logs',
+                      onPressed: empty ? null : () => _copyLogs(logService),
+                    );
+                  }),
+                  Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return IconButton(
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: empty ? context.textD : context.textM,
+                      ),
+                      tooltip: 'Clear logs',
+                      onPressed: empty
+                          ? null
+                          : () => _confirmClear(context, logService),
+                    );
+                  }),
                   const SizedBox(width: 4),
                 ],
               ),
             ),
           ),
 
-          // Filter chips
-          SizedBox(
-            height: 48,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              children: [
-                _chip(context, 'All', 'ALL'),
-                _chip(context, 'Info', 'INFO'),
-                _chip(context, 'Warnings', 'WARN'),
-                _chip(context, 'Errors', 'ERROR'),
-              ],
-            ),
-          ),
-
-          // Log list
+          // Filter chips with live counts
           Expanded(
-            child: Obx(() {
-              final allLogs = logService.logs.toList().reversed.toList();
-              final filtered = _activeFilter == 'ALL'
-                  ? allLogs
-                  : allLogs.where((e) => e.level == _activeFilter).toList();
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: 52,
+                      child: Obx(() {
+                        final logs = logService.logs;
+                        int infoCount = 0;
+                        int warnCount = 0;
+                        int errorCount = 0;
+                        for (final e in logs) {
+                          if (e.level == 'INFO') {
+                            infoCount++;
+                          } else if (e.level == 'WARN') {
+                            warnCount++;
+                          } else if (e.level == 'ERROR') {
+                            errorCount++;
+                          }
+                        }
+                        return ListView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          children: [
+                            _chip(context, 'All (${logs.length})', 'ALL'),
+                            _chip(context, 'Info ($infoCount)', 'INFO'),
+                            _chip(context, 'Warnings ($warnCount)', 'WARN'),
+                            _chip(context, 'Errors ($errorCount)', 'ERROR'),
+                          ],
+                        );
+                      }),
+                    ),
 
-              if (filtered.isEmpty) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.article_outlined,
-                          size: 48, color: context.textM),
-                      const SizedBox(height: 16),
-                      Text(
-                        'No logs yet.',
-                        style: TextStyle(color: context.textM, fontSize: 14),
-                      ),
-                    ],
-                  ),
-                );
-              }
+                    // Log list (indexed from tail — no full copy+reverse per notification)
+                    Expanded(
+                      child: Obx(() {
+                        final logs = logService.logs;
+                        if (logs.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.article_outlined,
+                                  size: 48,
+                                  color: context.textD,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No logs recorded yet.',
+                                  style: TextStyle(
+                                    color: context.textM,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
 
-              return ListView.builder(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemCount: filtered.length,
-                itemBuilder: (context, index) => _LogTile(entry: filtered[index]),
-              );
-            }),
+                        if (_activeFilter == 'ALL') {
+                          final len = logs.length;
+                          return ListView.builder(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            itemCount: len,
+                            itemBuilder: (context, index) => _LogTile(
+                              entry: logs[len - 1 - index],
+                            ),
+                          );
+                        }
+
+                        final filteredIndices = <int>[];
+                        for (int i = logs.length - 1; i >= 0; i--) {
+                          if (logs[i].level == _activeFilter) {
+                            filteredIndices.add(i);
+                          }
+                        }
+
+                        if (filteredIndices.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.filter_list_off_rounded,
+                                  size: 44,
+                                  color: context.textD,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No $_activeFilter logs.',
+                                  style: TextStyle(
+                                    color: context.textM,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextButton(
+                                  onPressed: () =>
+                                      setState(() => _activeFilter = 'ALL'),
+                                  child: const Text('Show All Logs'),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+
+                        return ListView.builder(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          itemCount: filteredIndices.length,
+                          itemBuilder: (context, index) => _LogTile(
+                            entry: logs[filteredIndices[index]],
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
 
           Container(
@@ -141,29 +241,28 @@ class _LogsScreenState extends State<LogsScreen> {
                 top: BorderSide(color: context.border, width: 0.5),
               ),
             ),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  final text = logService.exportAll();
-                  Clipboard.setData(ClipboardData(text: text));
-                  Get.snackbar(
-                    'Logs Copied!',
-                    'Local paths redacted before copying.',
-                    snackPosition: SnackPosition.BOTTOM,
-                    duration: const Duration(seconds: 3),
-                  );
-                },
-                icon: const Icon(Icons.share_rounded, size: 18),
-                label: const Text('Copy Logs to Share'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.accent,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return ElevatedButton.icon(
+                      onPressed: empty ? null : () => _copyLogs(logService),
+                      icon: const Icon(Icons.copy_all_rounded, size: 18),
+                      label: const Text('Copy Redacted Logs'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.accentButtonFill,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    );
+                  }),
                 ),
               ),
             ),
@@ -194,7 +293,7 @@ class _LogsScreenState extends State<LogsScreen> {
               logService.clear();
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.red,
+              backgroundColor: AppColors.redButtonFill,
               foregroundColor: Colors.white,
             ),
             child: const Text('Clear'),
@@ -207,13 +306,13 @@ class _LogsScreenState extends State<LogsScreen> {
   Widget _chip(BuildContext context, String label, String value) {
     final selected = _activeFilter == value;
     final color = value == 'ERROR'
-        ? AppColors.red
+        ? AppColors.redButtonFill
         : value == 'WARN'
             ? AppColors.orange
             : value == 'INFO'
-                ? AppColors.green
-                : AppColors.accent;
-    final selectedFg = value == 'WARN' ? const Color(0xFF1A1A1A) : Colors.white;
+                ? AppColors.greenButtonFill
+                : AppColors.accentButtonFill;
+    final selectedFg = value == 'WARN' ? AppColors.onOrange : Colors.white;
 
     return Padding(
       padding: const EdgeInsets.only(right: 8, top: 8, bottom: 8),
@@ -243,19 +342,23 @@ class _LogTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color levelColor;
+    final Color levelBase;
+    final Color levelFg;
     final IconData levelIcon;
     switch (entry.level) {
       case 'ERROR':
-        levelColor = AppColors.red;
+        levelBase = AppColors.red;
+        levelFg = context.redText;
         levelIcon = Icons.error_outline_rounded;
         break;
       case 'WARN':
-        levelColor = AppColors.orange;
+        levelBase = AppColors.orange;
+        levelFg = context.orangeText;
         levelIcon = Icons.warning_amber_rounded;
         break;
       default:
-        levelColor = AppColors.green;
+        levelBase = AppColors.green;
+        levelFg = context.greenText;
         levelIcon = Icons.info_outline_rounded;
     }
 
@@ -264,18 +367,21 @@ class _LogTile extends StatelessWidget {
         '${entry.timestamp.minute.toString().padLeft(2, '0')}:'
         '${entry.timestamp.second.toString().padLeft(2, '0')}';
 
+    // Redact paths, tokens, and query strings in display as well.
+    final safeMessage = LogService.redactForDisplay(entry.message);
+
     return Container(
       margin: const EdgeInsets.only(bottom: 4),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: levelColor.withValues(alpha: 0.05),
+        color: levelBase.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: levelColor.withValues(alpha: 0.12)),
+        border: Border.all(color: levelBase.withValues(alpha: 0.16)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(levelIcon, size: 14, color: levelColor),
+          Icon(levelIcon, size: 14, color: levelFg),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -295,17 +401,19 @@ class _LogTile extends StatelessWidget {
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 1),
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
                         decoration: BoxDecoration(
-                          color: levelColor.withValues(alpha: 0.1),
+                          color: levelBase.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(3),
                         ),
                         child: Text(
                           entry.source!,
                           style: TextStyle(
                             fontSize: 9,
-                            fontWeight: FontWeight.w600,
-                            color: levelColor,
+                            fontWeight: FontWeight.w700,
+                            color: levelFg,
                           ),
                         ),
                       ),
@@ -313,12 +421,12 @@ class _LogTile extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  entry.message,
+                SelectableText(
+                  safeMessage,
                   style: TextStyle(
                     fontSize: 12,
                     color: context.text,
-                    height: 1.3,
+                    height: 1.35,
                   ),
                 ),
               ],

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 
@@ -15,9 +16,28 @@ class ApiEndpointsScreen extends StatefulWidget {
 
 class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
   final apiServer = Get.find<LocalApiServerService>();
+  final _scrollCtrl = ScrollController();
 
-  bool _testing = false;
+  String? _testingPath;
   String _testResult = '';
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToOutput() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
 
   Future<void> _testEndpoint(String path) async {
     if (!apiServer.isRunning.value) {
@@ -27,9 +47,10 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
     }
 
     setState(() {
-      _testing = true;
-      _testResult = 'Fetching...';
+      _testingPath = path;
+      _testResult = 'Fetching $path…';
     });
+    _scrollToOutput();
 
     try {
       final url = 'http://127.0.0.1:${apiServer.port.value}$path';
@@ -46,23 +67,24 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
         final jsonStr =
             const JsonEncoder.withIndent('  ').convert(jsonDecode(response.body));
         setState(() {
-          _testResult = 'Status: 200 OK\n\n$jsonStr';
+          _testResult = 'GET $path — 200 OK\n\n$jsonStr';
         });
       } else {
         setState(() {
-          _testResult = 'Error: ${response.statusCode}\n${response.body}';
+          _testResult = 'GET $path — Error ${response.statusCode}\n${response.body}';
         });
       }
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
-        _testResult = 'Request failed. Ensure the server is running.';
+        _testResult = 'Request failed. Ensure the server is running.\n($e)';
       });
     } finally {
       if (mounted) {
         setState(() {
-          _testing = false;
+          _testingPath = null;
         });
+        _scrollToOutput();
       }
     }
   }
@@ -71,128 +93,252 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: context.bg,
-      appBar: AppBar(
-        backgroundColor: context.bgPanel,
-        title: const Text('Sample Endpoints', style: TextStyle(fontSize: 16)),
-        elevation: 0,
-        centerTitle: true,
-      ),
-      body: Obx(() {
-        final baseUrl = apiServer.baseUrl;
-        final running = apiServer.isRunning.value;
-
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: running
-                    ? AppColors.green.withValues(alpha: 0.1)
-                    : AppColors.red.withValues(alpha: 0.1),
-                border: Border.all(
-                  color: running
-                      ? AppColors.green.withValues(alpha: 0.3)
-                      : AppColors.red.withValues(alpha: 0.3),
-                ),
-                borderRadius: BorderRadius.circular(12),
+      body: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.only(
+              top: MediaQuery.of(context).padding.top,
+              left: 4,
+              right: 4,
+            ),
+            decoration: BoxDecoration(
+              color: context.bg,
+              border: Border(
+                bottom: BorderSide(color: context.border, width: 0.5),
               ),
+            ),
+            child: SizedBox(
+              height: 52,
               child: Row(
                 children: [
-                  Icon(
-                    running ? Icons.check_circle_rounded : Icons.error_rounded,
-                    color: running ? AppColors.green : AppColors.red,
+                  IconButton(
+                    tooltip: 'Back',
+                    icon: Icon(Icons.arrow_back_rounded, color: context.text),
+                    onPressed: () => Get.back(),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Server Status: ${running ? 'Running' : 'Stopped'}',
-                          style: TextStyle(
-                            color: running ? AppColors.green : AppColors.red,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        if (running)
-                          Text(
-                            'Base URL: $baseUrl',
-                            style: TextStyle(color: context.textM, fontSize: 12),
-                          ),
-                      ],
+                  Text(
+                    'Sample Endpoints',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      color: context.text,
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 24),
-            Text(
-              'How to Access',
-              style: TextStyle(
-                  color: context.text, fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'The app runs a local HTTP server compatible with the OpenAI API format. When API Key Auth or External Access is enabled, send Authorization: Bearer <token>.',
-              style: TextStyle(color: context.textM, fontSize: 13, height: 1.5),
-            ),
-            const SizedBox(height: 24),
-            _buildEndpointCard(
-              context: context,
-              method: 'GET',
-              path: '/healthz',
-              description: 'Health check and active model/auth status.',
-              onTest: () => _testEndpoint('/healthz'),
-            ),
-            const SizedBox(height: 16),
-            _buildEndpointCard(
-              context: context,
-              method: 'GET',
-              path: '/v1/models',
-              description: 'List available models (currently loaded model).',
-              onTest: () => _testEndpoint('/v1/models'),
-            ),
-            const SizedBox(height: 16),
-            _buildEndpointCard(
-              context: context,
-              method: 'POST',
-              path: '/v1/chat/completions',
-              description:
-                  'Generate a chat completion. Accepts OpenAI-style messages array.',
-              onTest: null,
-            ),
-            const SizedBox(height: 32),
-            if (_testResult.isNotEmpty) ...[
-              Text(
-                'Test Output',
-                style: TextStyle(
-                    color: context.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold),
+          ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Obx(() {
+                  final baseUrl = apiServer.baseUrl;
+                  final running = apiServer.isRunning.value;
+                  final starting = apiServer.isStarting.value;
+                  final hasModel = apiServer.hasLoadedModel;
+                  final allIf = apiServer.allInterfaces.value;
+                  final authRequired = apiServer.isAuthRequired;
+
+                  final statusTitle = starting
+                      ? 'Server Status: Starting…'
+                      : !running
+                          ? 'Server Status: Stopped'
+                          : hasModel
+                              ? 'Server Status: Running (Ready)'
+                              : 'Server Status: Running (No Model Loaded)';
+                  final statusBase = running && hasModel
+                      ? AppColors.green
+                      : (running || starting)
+                          ? AppColors.orange
+                          : AppColors.red;
+                  final statusFg = running && hasModel
+                      ? context.greenText
+                      : (running || starting)
+                          ? context.orangeText
+                          : context.redText;
+                  final statusIcon = starting
+                      ? Icons.hourglass_top_rounded
+                      : running && hasModel
+                          ? Icons.check_circle_rounded
+                          : running
+                              ? Icons.warning_amber_rounded
+                              : Icons.error_rounded;
+
+                  final curlAuth = authRequired
+                      ? ' \\\n  -H "Authorization: Bearer <your-token>"'
+                      : '';
+                  final curlExample =
+                      'curl -X POST $baseUrl/chat/completions \\\n'
+                      '  -H "Content-Type: application/json"$curlAuth \\\n'
+                      '  -d \'{\n'
+                      '    "model": "${apiServer.modelId}",\n'
+                      '    "messages": [{"role": "user", "content": "Hello!"}],\n'
+                      '    "stream": false\n'
+                      '  }\'';
+
+                  return ListView(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: statusBase.withValues(alpha: 0.1),
+                          border: Border.all(
+                            color: statusBase.withValues(alpha: 0.35),
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(statusIcon, color: statusFg),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    statusTitle,
+                                    style: TextStyle(
+                                      color: statusFg,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (running) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: SelectableText(
+                                      baseUrl,
+                                      style: TextStyle(
+                                        color: context.text,
+                                        fontFamily: 'monospace',
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Copy Base URL',
+                                    icon: Icon(
+                                      Icons.copy_rounded,
+                                      size: 16,
+                                      color: context.textM,
+                                    ),
+                                    onPressed: () {
+                                      Clipboard.setData(
+                                        ClipboardData(text: baseUrl),
+                                      );
+                                      Get.snackbar(
+                                        'Copied',
+                                        'Base URL copied to clipboard.',
+                                        snackPosition: SnackPosition.BOTTOM,
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                allIf
+                                    ? 'Binding: 0.0.0.0 (LAN — plaintext HTTP, Bearer token required)'
+                                    : 'Binding: 127.0.0.1 (loopback only)',
+                                style: TextStyle(
+                                  color: allIf ? context.orangeText : context.textM,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      Text(
+                        'How to Access',
+                        style: TextStyle(
+                          color: context.text,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'The app runs a local HTTP server compatible with the OpenAI API format. When API Key Auth or External Access is enabled, send Authorization: Bearer <token>.',
+                        style: TextStyle(
+                          color: context.textM,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      _buildEndpointCard(
+                        context: context,
+                        method: 'GET',
+                        path: '/healthz',
+                        description: 'Health check and active model/auth status.',
+                        onTest: () => _testEndpoint('/healthz'),
+                      ),
+                      const SizedBox(height: 16),
+                      _buildEndpointCard(
+                        context: context,
+                        method: 'GET',
+                        path: '/v1/models',
+                        description:
+                            'List available models (currently loaded model).',
+                        onTest: () => _testEndpoint('/v1/models'),
+                      ),
+                      const SizedBox(height: 16),
+                      _buildEndpointCard(
+                        context: context,
+                        method: 'POST',
+                        path: '/v1/chat/completions',
+                        description:
+                            'Generate a chat completion. Accepts OpenAI-style messages array.',
+                        codeSnippet: curlExample,
+                        onTest: null,
+                      ),
+                      const SizedBox(height: 28),
+                      if (_testResult.isNotEmpty) ...[
+                        Text(
+                          'Test Output',
+                          style: TextStyle(
+                            color: context.text,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: context.bgInput,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: context.border),
+                          ),
+                          child: SelectableText(
+                            _testResult,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 12,
+                              color: context.isDark
+                                  ? context.accentText
+                                  : context.text,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                }),
               ),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: context.bgInput,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: context.border),
-                ),
-                child: SelectableText(
-                  _testResult,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: context.isDark ? AppColors.accentHi : context.text,
-                  ),
-                ),
-              ),
-            ]
-          ],
-        );
-      }),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -201,10 +347,13 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
     required String method,
     required String path,
     required String description,
+    String? codeSnippet,
     VoidCallback? onTest,
   }) {
     final isGet = method == 'GET';
-    final methodColor = isGet ? AppColors.green : AppColors.orange;
+    final methodBase = isGet ? AppColors.green : AppColors.orange;
+    final methodFg = isGet ? context.greenText : context.orangeText;
+    final isThisTesting = _testingPath == path;
 
     return Container(
       decoration: BoxDecoration(
@@ -223,13 +372,13 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: methodColor.withValues(alpha: 0.15),
+                    color: methodBase.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
                     method,
                     style: TextStyle(
-                      color: methodColor,
+                      color: methodFg,
                       fontWeight: FontWeight.bold,
                       fontSize: 12,
                     ),
@@ -248,14 +397,23 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
                 ),
                 if (onTest != null)
                   ElevatedButton(
-                    onPressed: _testing ? null : onTest,
+                    onPressed: _testingPath != null ? null : onTest,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.accent,
+                      backgroundColor: AppColors.accentButtonFill,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
-                      minimumSize: const Size(64, 40),
+                      minimumSize: const Size(68, 44),
                     ),
-                    child: const Text('Test', style: TextStyle(fontSize: 12)),
+                    child: isThisTesting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('Test', style: TextStyle(fontSize: 12)),
                   ),
               ],
             ),
@@ -263,9 +421,79 @@ class _ApiEndpointsScreenState extends State<ApiEndpointsScreen> {
           const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Text(
-              description,
-              style: TextStyle(color: context.textM, fontSize: 13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  description,
+                  style: TextStyle(color: context.textM, fontSize: 13),
+                ),
+                if (codeSnippet != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: context.isDark
+                          ? const Color(0xFF1E1E2E)
+                          : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: context.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'curl example',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: context.textM,
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: codeSnippet),
+                                );
+                                Get.snackbar(
+                                  'Copied',
+                                  'curl command copied.',
+                                  snackPosition: SnackPosition.BOTTOM,
+                                );
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: context.accentText,
+                                minimumSize: const Size(0, 32),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              icon: const Icon(Icons.copy_rounded, size: 14),
+                              label: const Text(
+                                'Copy',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          codeSnippet,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            color: context.text,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ],

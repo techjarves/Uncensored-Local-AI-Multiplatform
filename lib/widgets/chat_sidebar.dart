@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-import '../theme/app_colors.dart';
 import '../controllers/chat_controller.dart';
+import '../controllers/theme_controller.dart';
+import '../theme/app_colors.dart';
 
 class ChatSidebar extends StatelessWidget {
   final VoidCallback onNewChat;
@@ -21,6 +22,7 @@ class ChatSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.find<ChatController>();
+    final muted = ThemeController.mutedText(context);
 
     return Column(
       children: [
@@ -42,7 +44,8 @@ class ChatSidebar extends StatelessWidget {
                   foregroundColor: context.text,
                   elevation: 0,
                   alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8),
                     side: BorderSide(color: context.border, width: 1),
@@ -52,20 +55,21 @@ class ChatSidebar extends StatelessWidget {
             ),
           ),
 
-        // Chat list
+        // Chat list (no longer rebuilds per token because ChatController isolates streamingText)
         Expanded(
           child: Obx(() {
             final chats = ctrl.chats;
+            final activeId = ctrl.activeChatId.value;
             if (chats.isEmpty) {
               return Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.chat_bubble_outline, size: 36, color: context.textD),
+                    Icon(Icons.chat_bubble_outline, size: 36, color: muted),
                     const SizedBox(height: 12),
                     Text(
                       'No chats yet',
-                      style: TextStyle(fontSize: 13, color: context.textD),
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
                   ],
                 ),
@@ -77,9 +81,10 @@ class ChatSidebar extends StatelessWidget {
               itemCount: chats.length,
               itemBuilder: (context, index) {
                 final chat = chats[index];
-                final isActive = chat.id == ctrl.activeChatId.value;
+                final isActive = chat.id == activeId;
 
                 return Padding(
+                  key: ValueKey(chat.id),
                   padding: const EdgeInsets.only(bottom: 2),
                   child: Material(
                     color: isActive ? context.bgHover : Colors.transparent,
@@ -89,13 +94,18 @@ class ChatSidebar extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                       hoverColor: context.bgHover,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        padding: const EdgeInsets.only(
+                          left: 12,
+                          right: 4,
+                          top: 4,
+                          bottom: 4,
+                        ),
                         child: Row(
                           children: [
                             Icon(
                               Icons.chat_bubble_outline_rounded,
                               size: 15,
-                              color: isActive ? context.text : context.textD,
+                              color: isActive ? context.text : muted,
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -103,14 +113,16 @@ class ChatSidebar extends StatelessWidget {
                                 chat.title,
                                 style: TextStyle(
                                   fontSize: 13,
-                                  fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+                                  fontWeight: isActive
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
                                   color: isActive ? context.text : context.textM,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            // Delete button with confirmation
+                            // Delete button with >=48dp accessible touch target
                             IconButton(
                               tooltip: 'Delete chat',
                               onPressed: () =>
@@ -121,8 +133,8 @@ class ChatSidebar extends StatelessWidget {
                                 color: context.textM,
                               ),
                               constraints: const BoxConstraints(
-                                minWidth: 40,
-                                minHeight: 40,
+                                minWidth: 48,
+                                minHeight: 48,
                               ),
                             ),
                           ],
@@ -144,11 +156,11 @@ class ChatSidebar extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(Icons.save_outlined, size: 14, color: context.textD),
+              Icon(Icons.save_outlined, size: 14, color: muted),
               const SizedBox(width: 8),
               Text(
                 'Chats saved locally',
-                style: TextStyle(fontSize: 11, color: context.textD),
+                style: TextStyle(fontSize: 11, color: muted),
               ),
             ],
           ),
@@ -178,7 +190,10 @@ class ChatSidebar extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: TextStyle(color: context.textD)),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: ThemeController.mutedText(context)),
+            ),
           ),
           ElevatedButton(
             onPressed: () {
@@ -186,11 +201,14 @@ class ChatSidebar extends StatelessWidget {
               onDeleteChat(chatId);
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.red,
+              backgroundColor: ThemeController.redButtonFill,
+              foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
-            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+            child: const Text('Delete'),
           ),
         ],
       ),

@@ -11,13 +11,21 @@ extension ThemeExt on BuildContext {
   Color get bgHover => isDark ? AppColors.darkBgHover : AppColors.lightBgHover;
   Color get border => Theme.of(this).dividerColor;
   Color get borderFaint => isDark ? AppColors.darkBorderFaint : AppColors.lightBorderFaint;
-  
+
   Color get text => isDark ? AppColors.darkText : AppColors.lightText;
   Color get textM => isDark ? AppColors.darkTextM : AppColors.lightTextM;
   Color get textD => isDark ? AppColors.darkTextD : AppColors.lightTextD;
+
+  Color get orangeText => isDark ? AppColors.orange : AppColors.lightOrangeText;
+  Color get greenText => isDark ? AppColors.green : AppColors.lightGreenText;
+  Color get redText => isDark ? AppColors.darkRedText : AppColors.lightRedText;
+  Color get accentText => isDark ? AppColors.darkAccentText : AppColors.lightAccentText;
+  Color get standardText => isDark ? AppColors.darkStandardText : AppColors.lightStandardText;
+  Color get uncensoredText => isDark ? AppColors.darkRedText : AppColors.lightRedText;
 }
 
-/// Design tokens ported 1:1 from FastChatUI.html :root CSS variables.
+/// Design tokens ported 1:1 from FastChatUI.html :root CSS variables,
+/// adjusted for WCAG AA text/badge contrast.
 class AppColors {
   AppColors._();
 
@@ -28,6 +36,22 @@ class AppColors {
   static const green  = Color(0xFF3FB950);
   static const red    = Color(0xFFF85149);
   static const orange = Color(0xFFE3B341);
+
+  // ── Accessible button fills & text tones ───────────────────────
+  static const accentButtonFill = Color(0xFF4F46E5); // ~6.3:1 with white
+  static const greenButtonFill  = Color(0xFF15803D); // ~5.1:1 with white
+  static const redButtonFill    = Color(0xFFDC2626); // ~4.8:1 with white
+  static const onOrange         = Color(0xFF1A1A1A); // ~9.2:1 on orange
+
+  static const lightOrangeText   = Color(0xFF92400E);
+  static const lightGreenText    = Color(0xFF166534);
+  static const lightRedText      = Color(0xFFB91C1C);
+  static const lightAccentText   = Color(0xFF4338CA);
+  static const lightStandardText = Color(0xFF0E7490);
+
+  static const darkRedText      = Color(0xFFF87171);
+  static const darkAccentText   = Color(0xFFA5B4FC);
+  static const darkStandardText = Color(0xFF22D3EE);
 
   // ── Dark Theme Colors ──────────────────────────────────────────
   static const darkBg        = Color(0xFF0D1117); // Dark gray
@@ -40,7 +64,7 @@ class AppColors {
   static const darkBorderFaint = Color(0xFF21262D);
   static const darkText      = Color(0xFFE6EDF3);
   static const darkTextM     = Color(0xFF8B949E);
-  static const darkTextD     = Color(0xFF484F58);
+  static const darkTextD     = Color(0xFF8B949E); // Lifted from #484F58 for WCAG AA
 
   // ── Light Theme Colors ─────────────────────────────────────────
   static const lightBg        = Color(0xFFFFFFFF);
@@ -53,7 +77,7 @@ class AppColors {
   static const lightBorderFaint = Color(0xFFF3F4F6);
   static const lightText      = Color(0xFF0F172A); // Dark slate
   static const lightTextM     = Color(0xFF475569);
-  static const lightTextD     = Color(0xFF94A3B8);
+  static const lightTextD     = Color(0xFF475569); // Darkened from #94A3B8 for WCAG AA
 
   // ── Label colours ────────────────────────────────────────────
   static const uncensored = Color(0xFFEF4444);

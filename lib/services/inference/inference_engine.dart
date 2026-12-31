@@ -297,6 +297,20 @@ class GenerationChunk {
   });
 }
 
+/// Explicit, honest stages reported while loading a local GGUF model.
+enum LoadStage {
+  idle,
+  unloadingPrevious,
+  inspecting,
+  allocating,
+  loadingWeights,
+  fallingBackToCpu,
+  warmingUp,
+  ready,
+  cancelled,
+  failed,
+}
+
 /// Unified OwnMind inference engine contract implemented by both Standard and
 /// Edge engine profiles.
 abstract class InferenceEngine {
@@ -310,7 +324,13 @@ abstract class InferenceEngine {
     int? contextSize,
     int? deviceRamBytes,
   });
-  Future<EngineRuntimeStats> loadModel(String path, EngineLoadConfig config);
+  Future<EngineRuntimeStats> loadModel(
+    String path,
+    EngineLoadConfig config, {
+    void Function(LoadStage stage, String message)? onStageChanged,
+    bool Function()? isCancelled,
+    Duration? timeout,
+  });
   Future<void> unloadModel();
   Stream<GenerationChunk> generate(GenerationRequest request);
   Future<void> cancel();

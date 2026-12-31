@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:portable_ai_flutter/models/ai_model_info.dart';
+import 'package:portable_ai_flutter/models/download_state.dart';
 import 'package:portable_ai_flutter/services/model_manager.dart';
 
 void main() {
@@ -139,5 +140,57 @@ void main() {
 
     expect(await File('${tempDir.path}/imp.gguf').exists(), isFalse);
     expect(await File('${tempDir.path}/imp.gguf.part').exists(), isFalse);
+  });
+
+  test('DownloadPhase getters accurately reflect active phase', () {
+    final ds = DownloadState(
+      filename: 'm.gguf',
+      totalBytes: 1000,
+      phase: DownloadPhase.connecting,
+    );
+    expect(ds.isConnecting, isTrue);
+    expect(ds.isResuming, isFalse);
+    expect(ds.isVerifying, isFalse);
+
+    ds.phase = DownloadPhase.resuming;
+    expect(ds.isConnecting, isFalse);
+    expect(ds.isResuming, isTrue);
+    expect(ds.isVerifying, isFalse);
+
+    ds.phase = DownloadPhase.verifying;
+    expect(ds.isConnecting, isFalse);
+    expect(ds.isResuming, isFalse);
+    expect(ds.isVerifying, isTrue);
+
+    for (final p in [
+      DownloadPhase.downloading,
+      DownloadPhase.completed,
+      DownloadPhase.failed,
+      DownloadPhase.cancelled,
+    ]) {
+      ds.phase = p;
+      expect(ds.isConnecting, isFalse);
+      expect(ds.isResuming, isFalse);
+      expect(ds.isVerifying, isFalse);
+    }
+  });
+
+  test('DownloadState clamps remainingStr, progress, and eta when downloaded exceeds estimate', () {
+    final ds = DownloadState(
+      filename: 'm.gguf',
+      totalBytes: 1024,
+      receivedBytes: 2048,
+      speedBytesPerSec: 512,
+    );
+    expect(ds.progress, 1.0);
+    expect(ds.percent, 100.0);
+    expect(ds.remainingStr, '0 B');
+    expect(ds.eta, Duration.zero);
+    expect(ds.etaStr, '0s');
+    expect(ds.errorMessage, isNull);
+
+    ds.phase = DownloadPhase.failed;
+    ds.errorMessage = 'Network reset';
+    expect(ds.errorMessage, 'Network reset');
   });
 }

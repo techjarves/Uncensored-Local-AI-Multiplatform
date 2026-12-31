@@ -26,10 +26,21 @@ class LogService extends GetxService {
   static const int maxLogs = 1000;
   final logs = <LogEntry>[].obs;
 
-  static final RegExp _absUnixPathRegex =
-      RegExp(r'/(?:data|storage|Users|home|var|tmp)/[^\s,;:)"\]]+');
+  static final RegExp _fileUriRegex =
+      RegExp(r'file://[^\s,;:)"\]]+', caseSensitive: false);
+  static final RegExp _absUnixPathRegex = RegExp(
+      r'/(?:data|storage|sdcard|mnt|media|Users|home|var|tmp|opt|root)/[^\s,;:)"\]]+');
   static final RegExp _absWinPathRegex =
       RegExp(r'[A-Za-z]:\\[^\s,;:)"\]]+');
+  static final RegExp _authBearerRegex = RegExp(
+      r'(Authorization\s*:\s*Bearer\s+)[^\s,;:)"\]]+',
+      caseSensitive: false);
+  static final RegExp _bearerTokenRegex =
+      RegExp(r'\b(Bearer\s+)[A-Za-z0-9._\-~+/]+=*', caseSensitive: false);
+  static final RegExp _omTokenRegex = RegExp(r'\bom_[0-9a-fA-F]{8,}\b');
+  static final RegExp _urlQueryRegex = RegExp(
+      r'(https?://[^\s?,;:)"\]]+)\?[^\s,;:)"\]]+',
+      caseSensitive: false);
 
   LogService init() {
     info('App started', source: 'System');
@@ -46,33 +57,51 @@ class LogService extends GetxService {
       _add('ERROR', message, source);
 
   void _add(String level, String message, String? source) {
-    logs.add(LogEntry(
+    final entry = LogEntry(
       timestamp: DateTime.now(),
       level: level,
       message: message,
       source: source,
-    ));
-    while (logs.length > maxLogs) {
-      logs.removeAt(0);
+    );
+    if (logs.length >= maxLogs) {
+      // Single assignAll avoids emitting two RxList notifications per line.
+      final trimmed = logs.sublist(logs.length - maxLogs + 1)..add(entry);
+      logs.assignAll(trimmed);
+    } else {
+      logs.add(entry);
     }
   }
 
-  /// Redacts absolute local filesystem paths while preserving the filename.
+  static String _basenamePreserving(String raw, String separator) {
+    final idx = raw.lastIndexOf(separator);
+    final base = idx >= 0 && idx + 1 < raw.length ? raw.substring(idx + 1) : '';
+    return base.isNotEmpty ? '<path>$separator$base' : '<path>';
+  }
+
+  /// Redacts absolute local filesystem paths, file:// URIs, Bearer/om_ tokens,
+  /// and URL query strings while preserving filenames.
   static String redactPaths(String input) {
     return input
-        .replaceAllMapped(_absUnixPathRegex, (m) {
+        .replaceAllMapped(_authBearerRegex, (m) => '${m.group(1)}<redacted>')
+        .replaceAllMapped(_bearerTokenRegex, (m) => '${m.group(1)}<redacted>')
+        .replaceAll(_omTokenRegex, 'om_<redacted>')
+        .replaceAllMapped(_urlQueryRegex, (m) => '${m.group(1)}?<redacted>')
+        .replaceAllMapped(_fileUriRegex, (m) {
           final raw = m.group(0) ?? '';
-          final idx = raw.lastIndexOf('/');
-          final base = idx >= 0 && idx + 1 < raw.length ? raw.substring(idx + 1) : '';
-          return base.isNotEmpty ? '<path>/$base' : '<path>';
+          return 'file://${_basenamePreserving(raw, '/')}';
         })
-        .replaceAllMapped(_absWinPathRegex, (m) {
-          final raw = m.group(0) ?? '';
-          final idx = raw.lastIndexOf('\\');
-          final base = idx >= 0 && idx + 1 < raw.length ? raw.substring(idx + 1) : '';
-          return base.isNotEmpty ? '<path>\\$base' : '<path>';
-        });
+        .replaceAllMapped(
+          _absUnixPathRegex,
+          (m) => _basenamePreserving(m.group(0) ?? '', '/'),
+        )
+        .replaceAllMapped(
+          _absWinPathRegex,
+          (m) => _basenamePreserving(m.group(0) ?? '', '\\'),
+        );
   }
+
+  /// Convenience helper for redacting sensitive paths and tokens in UI display.
+  static String redactForDisplay(String message) => redactPaths(message);
 
   /// Export all logs as a single string for sharing (paths redacted by default).
   String exportAll({bool redactSensitivePaths = true}) {

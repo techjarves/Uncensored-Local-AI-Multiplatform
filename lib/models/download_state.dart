@@ -1,3 +1,14 @@
+/// Lifecycle phases for a model download.
+enum DownloadPhase {
+  connecting,
+  resuming,
+  downloading,
+  verifying,
+  completed,
+  failed,
+  cancelled,
+}
+
 /// Tracks real-time download state for a single model.
 class DownloadState {
   final String filename;
@@ -7,6 +18,8 @@ class DownloadState {
   DateTime startedAt;
   bool isActive;
   bool isCancelled;
+  DownloadPhase phase;
+  String? errorMessage;
 
   DownloadState({
     required this.filename,
@@ -16,19 +29,30 @@ class DownloadState {
     DateTime? startedAt,
     this.isActive = true,
     this.isCancelled = false,
+    this.phase = DownloadPhase.downloading,
+    this.errorMessage,
   }) : startedAt = startedAt ?? DateTime.now();
 
-  double get progress => totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+  bool get isVerifying => phase == DownloadPhase.verifying;
+  bool get isConnecting => phase == DownloadPhase.connecting;
+  bool get isResuming => phase == DownloadPhase.resuming;
+
+  double get progress =>
+      totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
   double get percent => progress * 100;
+
+  double get _remainingBytes =>
+      totalBytes > receivedBytes ? totalBytes - receivedBytes : 0.0;
 
   String get downloadedStr => _formatBytes(receivedBytes);
   String get totalStr => _formatBytes(totalBytes);
-  String get remainingStr => _formatBytes(totalBytes - receivedBytes);
+  String get remainingStr => _formatBytes(_remainingBytes);
   String get speedStr => '${_formatBytes(speedBytesPerSec)}/s';
 
   Duration get eta {
-    if (speedBytesPerSec <= 0) return Duration.zero;
-    final remaining = totalBytes - receivedBytes;
+    if (speedBytesPerSec <= 0 || totalBytes <= 0) return Duration.zero;
+    final remaining = _remainingBytes;
+    if (remaining <= 0) return Duration.zero;
     return Duration(seconds: (remaining / speedBytesPerSec).ceil());
   }
 

@@ -1,10 +1,21 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:get/get.dart';
 import 'package:llamadart/llamadart.dart';
 
+import '../log_service.dart';
 import 'gguf_inspector.dart';
 import 'inference_engine.dart';
+
+/// Thrown internally when a model load is cancelled before completion.
+class ModelLoadCancelledException implements Exception {
+  final String message;
+  const ModelLoadCancelledException([this.message = 'Model load cancelled.']);
+
+  @override
+  String toString() => message;
+}
 
 /// Unified `llamadart 0.6.10` engine supporting both [EngineType.standard] and
 /// experimental conservative low-memory [EngineType.edge] profiles.
@@ -14,6 +25,10 @@ import 'inference_engine.dart';
 /// weight streaming, and custom ARM64 kernels are NOT linked here; see
 /// [EngineCapabilities] for exact runtime truth.
 class LlamaDartInferenceEngine implements InferenceEngine {
+  static const Duration defaultGpuLoadTimeout = Duration(seconds: 120);
+  static const Duration defaultCpuLoadTimeout = Duration(seconds: 180);
+  static const Duration _teardownTimeout = Duration(seconds: 5);
+
   @override
   final EngineType engineType;
 
@@ -30,6 +45,14 @@ class LlamaDartInferenceEngine implements InferenceEngine {
   bool _usedCpuFallback = false;
 
   LlamaDartInferenceEngine({this.engineType = EngineType.standard});
+
+  LogService? _tryGetLog() {
+    try {
+      return Get.find<LogService>();
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   bool get isReady => _engine != null && _loadedPath != null;
@@ -105,50 +128,298 @@ class LlamaDartInferenceEngine implements InferenceEngine {
   @override
   Future<EngineRuntimeStats> loadModel(
     String path,
-    EngineLoadConfig config,
-  ) async {
+    EngineLoadConfig config, {
+    void Function(LoadStage stage, String message)? onStageChanged,
+    bool Function()? isCancelled,
+    Duration? timeout,
+  }) async {
+    final log = _tryGetLog();
     await unloadModel();
     _usedCpuFallback = false;
 
+    if (isCancelled?.call() == true) {
+      onStageChanged?.call(LoadStage.cancelled, 'Load cancelled.');
+      throw const ModelLoadCancelledException();
+    }
+
     final stopwatch = Stopwatch()..start();
     final attemptParams = buildModelParams(config, forceCpu: false);
+    final isGpuAttempt = attemptParams.preferredBackend != GpuBackend.cpu;
+    final firstTimeout =
+        timeout ?? (isGpuAttempt ? defaultGpuLoadTimeout : defaultCpuLoadTimeout);
 
     try {
-      await _attemptLoad(path, attemptParams);
-    } catch (e) {
+      await _attemptLoad(
+        path,
+        attemptParams,
+        timeout: firstTimeout,
+        onStageChanged: onStageChanged,
+        isCancelled: isCancelled,
+      );
+    } on ModelLoadCancelledException {
       await unloadModel();
-      final canFallback = config.enableCpuFallback &&
-          attemptParams.preferredBackend != GpuBackend.cpu;
+      onStageChanged?.call(LoadStage.cancelled, 'Load cancelled.');
+      rethrow;
+    } catch (e) {
+      log?.warn(
+        'Model load attempt failed '
+        '(backend=${attemptParams.preferredBackend.name}): $e',
+        source: 'Engine',
+      );
+      await unloadModel();
+
+      if (isCancelled?.call() == true) {
+        onStageChanged?.call(LoadStage.cancelled, 'Load cancelled.');
+        throw const ModelLoadCancelledException();
+      }
+
+      final lower = e.toString().toLowerCase();
+      final isInvalidFile = lower.contains('does not appear to be gguf') ||
+          lower.contains('invalid gguf') ||
+          lower.contains('not a valid gguf') ||
+          lower.contains('file not found');
+      final canFallback =
+          config.enableCpuFallback && isGpuAttempt && !isInvalidFile;
       if (!canFallback) rethrow;
 
       _usedCpuFallback = true;
+      onStageChanged?.call(
+        LoadStage.fallingBackToCpu,
+        'GPU load failed — retrying on CPU...',
+      );
+      log?.info('Falling back to CPU backend after GPU failure.', source: 'Engine');
+
       final cpuParams = buildModelParams(config, forceCpu: true);
-      await _attemptLoad(path, cpuParams);
+      final cpuTimeout = timeout ?? defaultCpuLoadTimeout;
+      await _attemptLoad(
+        path,
+        cpuParams,
+        timeout: cpuTimeout,
+        onStageChanged: onStageChanged,
+        isCancelled: isCancelled,
+      );
+    }
+
+    if (isCancelled?.call() == true) {
+      await unloadModel();
+      onStageChanged?.call(LoadStage.cancelled, 'Load cancelled.');
+      throw const ModelLoadCancelledException();
     }
 
     stopwatch.stop();
     _loadMs = stopwatch.elapsedMilliseconds.toDouble();
     _loadedPath = path;
     _lastConfig = config;
+    onStageChanged?.call(LoadStage.ready, 'Ready!');
 
     return getRuntimeStatistics();
   }
 
-  Future<void> _attemptLoad(String path, ModelParams params) async {
-    _backend = LlamaBackend();
-    _engine = LlamaEngine(_backend!);
-    await _engine!.loadModel(path, modelParams: params);
+  Future<void> _attemptLoad(
+    String path,
+    ModelParams params, {
+    required Duration timeout,
+    void Function(LoadStage stage, String message)? onStageChanged,
+    bool Function()? isCancelled,
+  }) async {
+    final log = _tryGetLog();
+    final backendLabel = params.preferredBackend.name.toUpperCase();
+    onStageChanged?.call(
+      LoadStage.allocating,
+      'Allocating $backendLabel runtime...',
+    );
+
+    final backend = LlamaBackend();
+    final engine = LlamaEngine(backend);
+    _backend = backend;
+    _engine = engine;
+
+    if (isCancelled?.call() == true) {
+      await _disposePairBounded(engine, backend);
+      throw const ModelLoadCancelledException();
+    }
+
+    onStageChanged?.call(
+      LoadStage.loadingWeights,
+      'Loading model weights ($backendLabel)...',
+    );
+
+    // Note: llamadart 0.6.10 executes native llama_model_load_from_file
+    // synchronously inside its worker isolate. We race the load future against
+    // timeout and cancellation polling so Dart never hangs indefinitely.
+    final completer = Completer<void>();
+    var abandoned = false;
+    var pairDisposed = false;
+
+    Timer? cancelPoll;
+    if (isCancelled != null) {
+      cancelPoll = Timer.periodic(const Duration(milliseconds: 200), (timer) {
+        if (completer.isCompleted) {
+          timer.cancel();
+          return;
+        }
+        if (isCancelled()) {
+          timer.cancel();
+          abandoned = true;
+          completer.completeError(const ModelLoadCancelledException());
+        }
+      });
+    }
+
+    final timeoutTimer = Timer(timeout, () {
+      if (completer.isCompleted) return;
+      abandoned = true;
+      completer.completeError(
+        TimeoutException(
+          'Model load timed out after ${timeout.inSeconds}s ($backendLabel). '
+          'The native backend may be stalled compiling shaders or allocating RAM.',
+          timeout,
+        ),
+      );
+    });
+
+    final nativeLoad = engine.loadModel(path, modelParams: params);
+    unawaited(
+      nativeLoad.then(
+        (_) {
+          if (abandoned) {
+            unawaited(_disposePairBounded(engine, backend));
+            return;
+          }
+          if (!completer.isCompleted) completer.complete();
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (abandoned) {
+            log?.warn(
+              'Abandoned native load eventually failed ($backendLabel): $error',
+              source: 'Engine',
+            );
+            unawaited(_disposePairBounded(engine, backend));
+            return;
+          }
+          if (!completer.isCompleted) {
+            completer.completeError(error, stackTrace);
+          }
+        },
+      ),
+    );
+
     try {
-      _backendName = await _engine!.getBackendName();
-    } catch (_) {
+      await completer.future;
+    } catch (e) {
+      if (e is TimeoutException) {
+        log?.error(e.message ?? 'Model load timed out.', source: 'Engine');
+      }
+      if (!pairDisposed) {
+        pairDisposed = await _disposePairBounded(engine, backend);
+      }
+      rethrow;
+    } finally {
+      cancelPoll?.cancel();
+      timeoutTimer.cancel();
+    }
+
+    if (isCancelled?.call() == true) {
+      if (!pairDisposed) {
+        pairDisposed = await _disposePairBounded(engine, backend);
+      }
+      throw const ModelLoadCancelledException();
+    }
+
+    onStageChanged?.call(LoadStage.warmingUp, 'Initializing context...');
+    try {
+      _backendName = await engine.getBackendName();
+    } catch (e) {
+      log?.warn('getBackendName failed: $e', source: 'Engine');
       _backendName = params.preferredBackend.name;
     }
     try {
       _resolvedGpuLayers =
-          await _engine!.getResolvedGpuLayers() ?? params.gpuLayers;
-    } catch (_) {
+          await engine.getResolvedGpuLayers() ?? params.gpuLayers;
+    } catch (e) {
+      log?.warn('getResolvedGpuLayers failed: $e', source: 'Engine');
       _resolvedGpuLayers = params.gpuLayers;
     }
+
+    // llamadart 0.6.10 can silently resolve GPU/auto requests to CPU without
+    // throwing (e.g. Vulkan lib present with no ICD) while still echoing the
+    // requested gpuLayers count. Normalize honestly and surface CPU fallback.
+    final resolvedIsCpu = _backendName.trim().toUpperCase() == 'CPU';
+    if (resolvedIsCpu) {
+      _resolvedGpuLayers = 0;
+      if (params.preferredBackend != GpuBackend.cpu || params.gpuLayers > 0) {
+        if (params.preferredBackend != GpuBackend.cpu && !_usedCpuFallback) {
+          _usedCpuFallback = true;
+          onStageChanged?.call(
+            LoadStage.fallingBackToCpu,
+            'GPU backend unavailable — running on CPU',
+          );
+        }
+        log?.warn(
+          'Requested backend ${params.preferredBackend.name} '
+          '(gpuLayers=${params.gpuLayers}) silently resolved to CPU; '
+          'normalized resolvedGpuLayers=0.',
+          source: 'Engine',
+        );
+      }
+    }
+  }
+
+  /// Disposes [engine]/[backend] with bounded timeouts so a blocked worker
+  /// isolate cannot deadlock callers. Returns `true` if teardown completed
+  /// cleanly, or `false` if any step timed out.
+  Future<bool> _disposePairBounded(
+    LlamaEngine? engine,
+    LlamaBackend? backend,
+  ) async {
+    if (identical(_engine, engine)) _engine = null;
+    if (identical(_backend, backend)) _backend = null;
+
+    var clean = true;
+    final log = _tryGetLog();
+    if (engine != null) {
+      try {
+        engine.cancelGeneration();
+      } catch (e) {
+        log?.warn('cancelGeneration during teardown failed: $e', source: 'Engine');
+      }
+      try {
+        await engine.unloadModel().timeout(_teardownTimeout);
+      } on TimeoutException {
+        clean = false;
+        log?.warn(
+          'Native unloadModel timed out after ${_teardownTimeout.inSeconds}s; '
+          'worker isolate may still be finishing.',
+          source: 'Engine',
+        );
+      } catch (e) {
+        log?.warn('unloadModel error during teardown: $e', source: 'Engine');
+      }
+      try {
+        await engine.dispose().timeout(_teardownTimeout);
+      } on TimeoutException {
+        clean = false;
+        log?.warn(
+          'Native engine.dispose timed out after ${_teardownTimeout.inSeconds}s.',
+          source: 'Engine',
+        );
+      } catch (e) {
+        log?.warn('engine.dispose error during teardown: $e', source: 'Engine');
+      }
+    } else if (backend != null) {
+      try {
+        await backend.dispose().timeout(_teardownTimeout);
+      } on TimeoutException {
+        clean = false;
+        log?.warn(
+          'Native backend.dispose timed out after ${_teardownTimeout.inSeconds}s.',
+          source: 'Engine',
+        );
+      } catch (e) {
+        log?.warn('backend.dispose error during teardown: $e', source: 'Engine');
+      }
+    }
+    return clean;
   }
 
   @override
@@ -200,13 +471,26 @@ class LlamaDartInferenceEngine implements InferenceEngine {
     if (totalSec > 0 && tokenCount > 0) {
       _lastTokensPerSecond = tokenCount / totalSec;
     }
+    try {
+      final perf = await _engine?.getPerformanceContext();
+      if (perf != null && perf.evalMs > 0 && perf.evalTokens > 0) {
+        _lastTokensPerSecond = perf.evalTokens / (perf.evalMs / 1000.0);
+      }
+    } catch (e) {
+      _tryGetLog()?.warn(
+        'getPerformanceContext after generate failed: $e',
+        source: 'Engine',
+      );
+    }
   }
 
   @override
   Future<void> cancel() async {
     try {
       _engine?.cancelGeneration();
-    } catch (_) {}
+    } catch (e) {
+      _tryGetLog()?.warn('cancelGeneration failed: $e', source: 'Engine');
+    }
   }
 
   @override
@@ -225,21 +509,7 @@ class LlamaDartInferenceEngine implements InferenceEngine {
     _backendName = 'unloaded';
     _resolvedGpuLayers = 0;
 
-    if (engine != null) {
-      try {
-        engine.cancelGeneration();
-      } catch (_) {}
-      try {
-        await engine.unloadModel();
-      } catch (_) {}
-      try {
-        await engine.dispose();
-      } catch (_) {}
-    } else if (backend != null) {
-      try {
-        await backend.dispose();
-      } catch (_) {}
-    }
+    await _disposePairBounded(engine, backend);
   }
 
   @override
@@ -269,7 +539,9 @@ class LlamaDartInferenceEngine implements InferenceEngine {
           evalTokens = perf.evalTokens;
           reusedGraphs = perf.reusedGraphs;
         }
-      } catch (_) {}
+      } catch (e) {
+        _tryGetLog()?.warn('getPerformanceContext failed: $e', source: 'Engine');
+      }
     }
 
     final cfg = _lastConfig;

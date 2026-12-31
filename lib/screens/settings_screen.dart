@@ -1,19 +1,20 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import '../theme/app_colors.dart';
 import '../controllers/chat_controller.dart';
-import '../controllers/theme_controller.dart';
 import '../controllers/model_controller.dart';
-import '../services/local_api_server_service.dart';
-import '../services/llm_service.dart';
-import '../services/inference/inference_engine.dart';
-import '../services/model_manager.dart';
+import '../controllers/theme_controller.dart';
 import '../services/background_optimizer_service.dart';
 import '../services/chat_storage_service.dart';
+import '../services/inference/inference_engine.dart';
+import '../services/llm_service.dart';
+import '../services/local_api_server_service.dart';
+import '../services/model_manager.dart';
+import '../theme/app_colors.dart';
 
 class SettingsScreen extends StatelessWidget {
   /// When true, no Scaffold — just the body content for embedding in tabs.
@@ -24,11 +25,11 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (embedded) {
-      return _SettingsBody(showBackButton: false);
+      return const _SettingsBody(showBackButton: false);
     }
     return Scaffold(
       backgroundColor: context.bg,
-      body: _SettingsBody(showBackButton: true),
+      body: const _SettingsBody(showBackButton: true),
     );
   }
 }
@@ -87,667 +88,378 @@ class _SettingsBody extends StatelessWidget {
 
         // ── Body ─────────────────────────────────────
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              // ── Appearance ────────────────────────────────
-              _sectionHeader(context, 'Appearance'),
-              const SizedBox(height: 12),
-              _card(
-                context,
-                child: Obx(
-                  () => SwitchListTile(
-                    title: Text(
-                      'Dark Mode',
-                      style: TextStyle(color: context.text, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      themeCtrl.isDarkMode
-                          ? 'Using dark theme'
-                          : 'Using light theme',
-                      style: TextStyle(color: context.textD, fontSize: 12),
-                    ),
-                    secondary: Icon(
-                      themeCtrl.isDarkMode
-                          ? Icons.dark_mode_rounded
-                          : Icons.light_mode_rounded,
-                      color: context.textM,
-                    ),
-                    value: themeCtrl.isDarkMode,
-                    onChanged: (val) => themeCtrl.toggleTheme(),
-                    activeThumbColor: AppColors.accent,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 4,
-                    ),
-                  ),
-                ),
-              ),
-
-              if (Platform.isAndroid) ...[
-                const SizedBox(height: 12),
-                _card(
-                  context,
-                  child: ListTile(
-                    title: Text(
-                      'Battery Optimization',
-                      style: TextStyle(color: context.text, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      'Disable to prevent background killing',
-                      style: TextStyle(color: context.textD, fontSize: 12),
-                    ),
-                    trailing: FutureBuilder<bool>(
-                      future: BackgroundOptimizerService.isOptimizationDisabled(),
-                      builder: (context, snapshot) {
-                        final disabled = snapshot.data ?? false;
-                        if (disabled) {
-                          return const Icon(Icons.check_circle_rounded,
-                              color: AppColors.green, size: 20);
-                        }
-                        return const Icon(Icons.arrow_forward_ios_rounded,
-                            size: 14, color: AppColors.orange);
-                      },
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 4,
-                    ),
-                    onTap: () async {
-                      await BackgroundOptimizerService.openBatterySettings();
-                      // Ignore setState, it will rebuild on next visit
-                    },
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 28),
-
-              // ── System Prompt ─────────────────────────────
-              _sectionHeader(context, 'Global System Prompt'),
-              const SizedBox(height: 8),
-              Text(
-                'Applied to all new chats. Existing chats keep their own prompt.',
-                style: TextStyle(fontSize: 12, color: context.textD),
-              ),
-              const SizedBox(height: 12),
-              _GlobalSystemPromptField(chatCtrl: chatCtrl),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () {
-                    chatCtrl.clearGlobalSystemPrompt();
-                    Get.snackbar(
-                      'Cleared',
-                      'Global system prompt removed.',
-                      snackPosition: SnackPosition.BOTTOM,
-                    );
-                  },
-                  icon: const Icon(Icons.clear_rounded, size: 16),
-                  style: TextButton.styleFrom(foregroundColor: AppColors.red),
-                  label: const Text(
-                    'Clear Prompt',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 28),
-
-              // ── Temperature ───────────────────────────────
-              _sectionHeader(context, 'Temperature'),
-              const SizedBox(height: 12),
-              _card(
-                context,
-                child: Obx(
-                  () => Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.thermostat_rounded,
-                          size: 20,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  // ── Appearance ────────────────────────────────
+                  _sectionHeader(context, 'Appearance'),
+                  const SizedBox(height: 12),
+                  _card(
+                    context,
+                    child: Obx(
+                      () => SwitchListTile(
+                        title: Text(
+                          'Dark Mode',
+                          style: TextStyle(color: context.text, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          themeCtrl.isDarkMode
+                              ? 'Using dark theme'
+                              : 'Using light theme',
+                          style: TextStyle(color: context.textD, fontSize: 12),
+                        ),
+                        secondary: Icon(
+                          themeCtrl.isDarkMode
+                              ? Icons.dark_mode_rounded
+                              : Icons.light_mode_rounded,
                           color: context.textM,
                         ),
-                        Expanded(
-                          child: Slider(
-                            value: chatCtrl.temperature.value,
-                            min: 0.0,
-                            max: 2.0,
-                            divisions: 20,
-                            activeColor: AppColors.accent,
-                            inactiveColor: context.border,
-                            label: chatCtrl.temperature.value.toStringAsFixed(
-                              1,
-                            ),
-                            onChanged: (v) => chatCtrl.updateTemperature(v),
-                          ),
+                        value: themeCtrl.isDarkMode,
+                        onChanged: (_) => themeCtrl.toggleTheme(),
+                        activeThumbColor: AppColors.accent,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
                         ),
-                        Container(
-                          width: 44,
-                          alignment: Alignment.center,
-                          child: Text(
-                            chatCtrl.temperature.value.toStringAsFixed(1),
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: context.text,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
-              ),
 
-              const SizedBox(height: 28),
+                  if (Platform.isAndroid) ...[
+                    const SizedBox(height: 12),
+                    const _BatteryOptimizationCard(),
+                  ],
 
-              // ── Hardware Configuration ──────────────────────────
-              _sectionHeader(context, 'Hardware Configuration'),
-              const SizedBox(height: 8),
-              _HardwareSettingsCard(storage: storage),
-              const SizedBox(height: 16),
-              _EdgeEngineSettingsCard(storage: storage),
+                  const SizedBox(height: 28),
 
-              const SizedBox(height: 28),
+                  // ── System Prompt ─────────────────────────────
+                  _sectionHeader(context, 'Global System Prompt'),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Applied to all new chats. Existing chats keep their own prompt.',
+                    style: TextStyle(fontSize: 12, color: context.textD),
+                  ),
+                  const SizedBox(height: 12),
+                  _GlobalSystemPromptField(chatCtrl: chatCtrl),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => _confirmClearPrompt(context, chatCtrl),
+                      icon: const Icon(Icons.clear_rounded, size: 16),
+                      style: TextButton.styleFrom(
+                        foregroundColor: context.redText,
+                        minimumSize: const Size(0, 44),
+                      ),
+                      label: const Text(
+                        'Clear Prompt',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
 
-              // ── Local API Server ──────────────────────────
-              _sectionHeader(context, 'Local API Server'),
-              const SizedBox(height: 8),
-              Text(
-                'Expose the loaded model to OpenAI-compatible local clients.',
-                style: TextStyle(fontSize: 12, color: context.textD),
-              ),
-              const SizedBox(height: 12),
-              _card(
-                context,
-                child: Obx(() {
-                  final running = apiServer.isRunning.value;
-                  final starting = apiServer.isStarting.value;
-                  final ready = apiServer.hasLoadedModel;
-                  final busy = apiServer.isBusy;
-                  final statusText = starting
-                      ? 'Starting'
-                      : running
-                      ? ready
-                            ? busy
-                                  ? 'Busy'
-                                  : 'Running'
-                            : 'No model loaded'
-                      : 'Stopped';
-                  final statusColor = running && ready
-                      ? AppColors.green
-                      : running
-                      ? AppColors.orange
-                      : context.textD;
+                  const SizedBox(height: 28),
 
-                  return Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SwitchListTile(
-                          title: Text(
-                            'Local API server',
-                            style: TextStyle(color: context.text, fontSize: 14),
-                          ),
-                          subtitle: Text(
-                            'OpenAI base URL: ${apiServer.baseUrl}',
-                            style: TextStyle(
-                              color: context.textD,
-                              fontSize: 12,
-                            ),
-                          ),
-                          secondary: Icon(
-                            Icons.api_rounded,
-                            color: running ? AppColors.accent : context.textM,
-                          ),
-                          value: running,
-                          onChanged: starting
-                              ? null
-                              : (enabled) async {
-                                  try {
-                                    if (enabled) {
-                                      await apiServer.start();
-                                    } else {
-                                      await apiServer.stop();
-                                    }
-                                  } catch (e) {
-                                    Get.snackbar(
-                                      'Local API Error',
-                                      e.toString(),
-                                      snackPosition: SnackPosition.BOTTOM,
-                                    );
-                                  }
-                                },
-                          activeThumbColor: AppColors.accent,
-                          contentPadding: EdgeInsets.zero,
+                  // ── Temperature ───────────────────────────────
+                  _sectionHeader(context, 'Temperature'),
+                  const SizedBox(height: 12),
+                  _card(
+                    context,
+                    child: Obx(() {
+                      final temp = chatCtrl.temperature.value.clamp(0.0, 2.0);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
                         ),
-                        const SizedBox(height: 12),
-                        SwitchListTile(
-                          title: Text(
-                            'Allow External Connections',
-                            style: TextStyle(color: context.text, fontSize: 14),
-                          ),
-                          subtitle: Text(
-                            'Listen on 0.0.0.0 instead of localhost',
-                            style: TextStyle(
-                              color: context.textD,
-                              fontSize: 12,
-                            ),
-                          ),
-                          value: apiServer.allInterfaces.value,
-                          onChanged: starting
-                              ? null
-                              : (enabled) async {
-                                  try {
-                                    await apiServer.setAllInterfaces(enabled);
-                                  } catch (e) {
-                                    Get.snackbar(
-                                      'Settings Error',
-                                      e.toString(),
-                                      snackPosition: SnackPosition.BOTTOM,
-                                    );
-                                  }
-                                },
-                          activeThumbColor: AppColors.orange,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                        if (apiServer.allInterfaces.value)
-                          Container(
-                            margin: const EdgeInsets.only(top: 4, bottom: 8),
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: AppColors.orange.withValues(alpha: 0.1),
-                              border: Border.all(
-                                color: AppColors.orange.withValues(alpha: 0.3),
-                              ),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.warning_amber_rounded,
-                                    size: 16, color: AppColors.orange),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'External access binds 0.0.0.0 and requires Bearer token authentication.',
-                                    style: TextStyle(
-                                        fontSize: 11, color: context.text),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        SwitchListTile(
-                          title: Text(
-                            'Require API Key (Bearer Auth)',
-                            style: TextStyle(color: context.text, fontSize: 14),
-                          ),
-                          subtitle: Text(
-                            apiServer.allInterfaces.value
-                                ? 'Mandatory while external access is enabled'
-                                : 'Protect localhost requests with a token',
-                            style:
-                                TextStyle(color: context.textD, fontSize: 12),
-                          ),
-                          value: apiServer.isAuthRequired,
-                          onChanged: apiServer.allInterfaces.value
-                              ? null
-                              : (enabled) => apiServer.setAuthEnabled(enabled),
-                          activeThumbColor: AppColors.accent,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                        if (apiServer.isAuthRequired) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child: SelectableText(
-                                  apiServer.authToken.value.isNotEmpty
-                                      ? apiServer.authToken.value
-                                      : '(generated on start)',
-                                  style: TextStyle(
-                                    color: context.textM,
-                                    fontFamily: 'monospace',
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: 'Copy API token',
-                                icon: Icon(Icons.copy_rounded,
-                                    size: 16, color: context.textM),
-                                onPressed: () {
-                                  if (apiServer.authToken.value.isNotEmpty) {
-                                    Clipboard.setData(ClipboardData(
-                                      text: apiServer.authToken.value,
-                                    ));
-                                    Get.snackbar('Copied', 'API token copied.',
-                                        snackPosition: SnackPosition.BOTTOM);
-                                  }
-                                },
-                              ),
-                              IconButton(
-                                tooltip: 'Regenerate API token',
-                                icon: Icon(Icons.refresh_rounded,
-                                    size: 16, color: context.textM),
-                                onPressed: () {
-                                  apiServer.regenerateAuthToken();
-                                  Get.snackbar(
-                                    'Token Rotated',
-                                    'Previous API token is now invalid.',
-                                    snackPosition: SnackPosition.BOTTOM,
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        Row(
+                        child: Row(
                           children: [
-                            _statusChip(context, statusText, statusColor),
-                            const SizedBox(width: 10),
+                            Icon(
+                              Icons.thermostat_rounded,
+                              size: 20,
+                              color: context.textM,
+                            ),
                             Expanded(
-                              child: SelectableText(
-                                apiServer.baseUrl,
+                              child: Slider(
+                                value: temp,
+                                min: 0.0,
+                                max: 2.0,
+                                divisions: 20,
+                                activeColor: AppColors.accent,
+                                inactiveColor: context.border,
+                                label: temp.toStringAsFixed(1),
+                                onChanged: (v) => chatCtrl.updateTemperature(v),
+                              ),
+                            ),
+                            Container(
+                              width: 44,
+                              alignment: Alignment.center,
+                              child: Text(
+                                temp.toStringAsFixed(1),
                                 style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
                                   color: context.text,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        TextFormField(
-                          key: ValueKey('api-port-${apiServer.port.value}'),
-                          initialValue: apiServer.port.value.toString(),
-                          keyboardType: TextInputType.number,
-                          style: TextStyle(color: context.text, fontSize: 13),
-                          decoration: InputDecoration(
-                            labelText: 'Port',
-                            helperText: apiServer.isAuthRequired
-                                ? 'Send Authorization: Bearer <token> header.'
-                                : 'Loopback only (127.0.0.1). Auth optional.',
-                            labelStyle: TextStyle(color: context.textM),
-                            helperStyle: TextStyle(
-                              color: context.textD,
-                              fontSize: 11,
-                            ),
-                            filled: true,
-                            fillColor: context.bgInput,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: context.border),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: context.border),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: const BorderSide(
-                                color: AppColors.accent,
-                              ),
-                            ),
+                      );
+                    }),
+                  ),
+
+                  const SizedBox(height: 28),
+
+                  // ── Hardware Configuration ────────────────────
+                  _sectionHeader(context, 'Hardware Configuration'),
+                  const SizedBox(height: 8),
+                  _HardwareSettingsCard(storage: storage),
+                  const SizedBox(height: 16),
+                  _EdgeEngineSettingsCard(storage: storage),
+
+                  const SizedBox(height: 28),
+
+                  // ── Local API Server ──────────────────────────
+                  _sectionHeader(context, 'Local API Server'),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Expose the loaded model to OpenAI-compatible local clients.',
+                    style: TextStyle(fontSize: 12, color: context.textD),
+                  ),
+                  const SizedBox(height: 12),
+                  _LocalApiSettingsCard(apiServer: apiServer),
+
+                  const SizedBox(height: 28),
+
+                  // ── Storage ───────────────────────────────────
+                  _sectionHeader(context, 'Storage'),
+                  const SizedBox(height: 12),
+                  _card(
+                    context,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.folder_outlined,
+                            size: 20,
+                            color: context.textM,
                           ),
-                          onFieldSubmitted: (value) async {
-                            final parsed = int.tryParse(value.trim());
-                            if (parsed == null ||
-                                parsed < 1024 ||
-                                parsed > 65535) {
-                              Get.snackbar(
-                                'Invalid Port',
-                                'Choose a port from 1024 to 65535.',
-                                snackPosition: SnackPosition.BOTTOM,
-                              );
-                              return;
-                            }
-                            try {
-                              await apiServer.setPort(parsed);
-                              Get.snackbar(
-                                'Local API Updated',
-                                'Base URL is ${apiServer.baseUrl}',
-                                snackPosition: SnackPosition.BOTTOM,
-                              );
-                            } catch (e) {
-                              Get.snackbar(
-                                'Local API Error',
-                                e.toString(),
-                                snackPosition: SnackPosition.BOTTOM,
-                              );
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              Get.toNamed('/api-endpoints');
-                            },
-                            icon: const Icon(Icons.api_rounded, size: 18),
-                            label: const Text('Sample Endpoints & Testing'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: context.text,
-                              side: BorderSide(color: context.border),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (apiServer.errorMessage.value.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          Text(
-                            apiServer.errorMessage.value,
-                            style: const TextStyle(
-                              color: AppColors.red,
-                              fontSize: 12,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              modelManager.modelsDir,
+                              style:
+                                  TextStyle(fontSize: 13, color: context.text),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
-                      ],
-                    ),
-                  );
-                }),
-              ),
-
-              const SizedBox(height: 28),
-
-              // ── Storage ───────────────────────────────────
-              _sectionHeader(context, 'Storage'),
-              const SizedBox(height: 12),
-              _card(
-                context,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.folder_outlined,
-                        size: 20,
-                        color: context.textM,
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          modelManager.modelsDir,
-                          style: TextStyle(fontSize: 13, color: context.text),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon:
+                          const Icon(Icons.cleaning_services_rounded, size: 18),
+                      label: const Text(
+                        'Clear Temporary Cache',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
-                    ],
+                      onPressed: () => Get.find<ModelController>().clearCache(),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: context.text,
+                        side: BorderSide(color: context.border),
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ),
 
-              const SizedBox(height: 28),
+                  const SizedBox(height: 28),
 
-              // ── Danger Zone ───────────────────────────────
-              _sectionHeader(context, 'Danger Zone'),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.delete_forever_rounded, size: 18),
-                label: const Text(
-                  'Delete All Chats',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                ),
-                onPressed: () {
-                  Get.dialog(
-                    AlertDialog(
-                      backgroundColor: context.bgPanel,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
+                  // ── App Logs ──────────────────────────────────
+                  _sectionHeader(context, 'Debugging'),
+                  const SizedBox(height: 8),
+                  _card(
+                    context,
+                    child: ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppColors.orange.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(
+                          Icons.article_outlined,
+                          size: 18,
+                          color: context.orangeText,
+                        ),
                       ),
                       title: Text(
-                        'Delete All Chats?',
-                        style: TextStyle(color: context.text),
+                        'App Logs',
+                        style: TextStyle(color: context.text, fontSize: 14),
                       ),
-                      content: Text(
-                        'This cannot be undone.',
-                        style: TextStyle(color: context.textM),
+                      subtitle: Text(
+                        'View logs, errors & copy redacted output',
+                        style: TextStyle(color: context.textD, fontSize: 12),
                       ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Get.back(),
-                          child: Text(
-                            'Cancel',
-                            style: TextStyle(color: context.textD),
-                          ),
+                      trailing: Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: context.textD,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 4,
+                      ),
+                      onTap: () => Get.toNamed('/logs'),
+                    ),
+                  ),
+
+                  const SizedBox(height: 28),
+
+                  // ── Danger Zone ───────────────────────────────
+                  _sectionHeader(context, 'Danger Zone'),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_forever_rounded, size: 18),
+                      label: const Text(
+                        'Delete All Chats',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
                         ),
-                        ElevatedButton(
-                          onPressed: () async {
-                            await chatCtrl.deleteAllChats();
-                            Get.back();
-                            Get.snackbar(
-                              'Done',
-                              'All chats permanently deleted.',
-                              snackPosition: SnackPosition.BOTTOM,
-                            );
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.red,
-                            elevation: 0,
-                          ),
-                          child: const Text(
-                            'Delete All',
-                            style: TextStyle(color: Colors.white),
-                          ),
+                      ),
+                      onPressed: () => _confirmDeleteAllChats(context, chatCtrl),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: context.redText,
+                        side: BorderSide(color: context.redText),
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                      ],
+                      ),
                     ),
-                  );
-                },
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.red,
-                  side: const BorderSide(color: AppColors.red),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
                   ),
-                ),
+
+                  const SizedBox(height: 32),
+
+                  // ── About ─────────────────────────────────────
+                  const _AppVersionFooter(),
+                  const SizedBox(height: 28),
+                ],
               ),
-
-              const SizedBox(height: 12),
-
-              OutlinedButton.icon(
-                icon: const Icon(Icons.cleaning_services_rounded, size: 18),
-                label: const Text(
-                  'Clear Temporary Cache',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                ),
-                onPressed: () => Get.find<ModelController>().clearCache(),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: context.text,
-                  side: BorderSide(color: context.border),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 28),
-
-              // ── App Logs ──────────────────────────────────
-              _sectionHeader(context, 'Debugging'),
-              const SizedBox(height: 8),
-              _card(
-                context,
-                child: ListTile(
-                  leading: Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: AppColors.orange.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.article_outlined,
-                        size: 18, color: AppColors.orange),
-                  ),
-                  title: Text(
-                    'App Logs',
-                    style: TextStyle(color: context.text, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    'View logs, errors & share (paths redacted)',
-                    style: TextStyle(color: context.textD, fontSize: 12),
-                  ),
-                  trailing: Icon(Icons.arrow_forward_ios_rounded,
-                      size: 14, color: context.textD),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
-                  ),
-                  onTap: () => Get.toNamed('/logs'),
-                ),
-              ),
-
-              const SizedBox(height: 32),
-
-              // ── About ─────────────────────────────────────
-              Center(
-                child: Column(
-                  children: [
-                    FutureBuilder<PackageInfo>(
-                      future: PackageInfo.fromPlatform(),
-                      builder: (context, snapshot) {
-                        final ver = snapshot.hasData
-                            ? 'v${snapshot.data!.version} (${snapshot.data!.buildNumber})'
-                            : 'v2.1.0';
-                        return Text(
-                          'OwnMind $ver',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: context.textM,
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Powered by llamadart + llama.cpp',
-                      style: TextStyle(fontSize: 11, color: context.textD),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-            ],
+            ),
           ),
         ),
       ],
+    );
+  }
+
+  void _confirmClearPrompt(BuildContext context, ChatController chatCtrl) {
+    final previous = chatCtrl.globalSystemPrompt.value;
+    if (previous.isEmpty) return;
+
+    Get.dialog(
+      AlertDialog(
+        backgroundColor: context.bgPanel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Clear Global Prompt?',
+          style: TextStyle(color: context.text),
+        ),
+        content: Text(
+          'New chats will start with an empty system prompt.',
+          style: TextStyle(color: context.textM, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back(),
+            child: Text('Cancel', style: TextStyle(color: context.textD)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              chatCtrl.clearGlobalSystemPrompt();
+              Get.back();
+              Get.snackbar(
+                'Prompt Cleared',
+                'Global system prompt removed.',
+                snackPosition: SnackPosition.BOTTOM,
+                duration: const Duration(seconds: 5),
+                mainButton: TextButton(
+                  onPressed: () {
+                    chatCtrl.setGlobalSystemPrompt(previous);
+                    if (Get.isSnackbarOpen) Get.back();
+                  },
+                  child: const Text('Undo'),
+                ),
+              );
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.redButtonFill,
+              foregroundColor: Colors.white,
+              elevation: 0,
+            ),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteAllChats(BuildContext context, ChatController chatCtrl) {
+    Get.dialog(
+      AlertDialog(
+        backgroundColor: context.bgPanel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Delete All Chats?',
+          style: TextStyle(color: context.text),
+        ),
+        content: Text(
+          'This cannot be undone.',
+          style: TextStyle(color: context.textM),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back(),
+            child: Text('Cancel', style: TextStyle(color: context.textD)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              await chatCtrl.deleteAllChats();
+              Get.back();
+              Get.snackbar(
+                'Done',
+                'All chats permanently deleted.',
+                snackPosition: SnackPosition.BOTTOM,
+              );
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.redButtonFill,
+              foregroundColor: Colors.white,
+              elevation: 0,
+            ),
+            child: const Text('Delete All'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -773,23 +485,548 @@ class _SettingsBody extends StatelessWidget {
       child: child,
     );
   }
+}
 
-  Widget _statusChip(BuildContext context, String text, Color color) {
+/// Refreshes Android battery optimization status whenever the app resumes
+/// from system settings (works correctly inside an IndexedStack).
+class _BatteryOptimizationCard extends StatefulWidget {
+  const _BatteryOptimizationCard();
+
+  @override
+  State<_BatteryOptimizationCard> createState() =>
+      _BatteryOptimizationCardState();
+}
+
+class _BatteryOptimizationCardState extends State<_BatteryOptimizationCard>
+    with WidgetsBindingObserver {
+  bool? _disabled;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refresh();
+    }
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final value = await BackgroundOptimizerService.isOptimizationDisabled();
+      if (mounted) {
+        setState(() => _disabled = value);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = _disabled ?? false;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-        borderRadius: BorderRadius.circular(8),
+        color: context.bgPanel,
+        border: Border.all(color: context.border),
+        borderRadius: BorderRadius.circular(12),
       ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
+      child: ListTile(
+        title: Text(
+          'Battery Optimization',
+          style: TextStyle(color: context.text, fontSize: 14),
         ),
+        subtitle: Text(
+          disabled
+              ? 'Unrestricted — safe for background downloads & API'
+              : 'Disable to prevent background killing',
+          style: TextStyle(color: context.textD, fontSize: 12),
+        ),
+        trailing: disabled
+            ? Icon(Icons.check_circle_rounded,
+                color: context.greenText, size: 20)
+            : Icon(Icons.arrow_forward_ios_rounded,
+                size: 14, color: context.orangeText),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        onTap: () async {
+          await BackgroundOptimizerService.openBatterySettings();
+          await _refresh();
+        },
       ),
+    );
+  }
+}
+
+/// Caches PackageInfo once in initState() instead of calling it every build().
+class _AppVersionFooter extends StatefulWidget {
+  const _AppVersionFooter();
+
+  @override
+  State<_AppVersionFooter> createState() => _AppVersionFooterState();
+}
+
+class _AppVersionFooterState extends State<_AppVersionFooter> {
+  String _versionLabel = 'OwnMind';
+
+  @override
+  void initState() {
+    super.initState();
+    PackageInfo.fromPlatform().then((info) {
+      if (mounted) {
+        setState(() {
+          _versionLabel = 'OwnMind v${info.version} (${info.buildNumber})';
+        });
+      }
+    }).catchError((_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        children: [
+          Text(
+            _versionLabel,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: context.textM,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Powered by llamadart + llama.cpp',
+            style: TextStyle(fontSize: 11, color: context.textD),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Dedicated Local API Server settings card with masked bearer token,
+/// explicit port Save button, plaintext LAN warning, and honest error feedback.
+class _LocalApiSettingsCard extends StatefulWidget {
+  final LocalApiServerService apiServer;
+  const _LocalApiSettingsCard({required this.apiServer});
+
+  @override
+  State<_LocalApiSettingsCard> createState() => _LocalApiSettingsCardState();
+}
+
+class _LocalApiSettingsCardState extends State<_LocalApiSettingsCard> {
+  bool _revealToken = false;
+  late final TextEditingController _portCtrl;
+  int? _lastSyncedPort;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.apiServer.port.value;
+    _lastSyncedPort = initial;
+    _portCtrl = TextEditingController(text: initial.toString());
+  }
+
+  @override
+  void dispose() {
+    _portCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _savePort() async {
+    final parsed = int.tryParse(_portCtrl.text.trim());
+    if (parsed == null || parsed < 1024 || parsed > 65535) {
+      Get.snackbar(
+        'Invalid Port',
+        'Choose a port from 1024 to 65535.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+      return;
+    }
+
+    final ok = await widget.apiServer.setPort(parsed);
+    if (ok) {
+      _lastSyncedPort = widget.apiServer.port.value;
+      Get.snackbar(
+        'Local API Updated',
+        'Base URL is ${widget.apiServer.baseUrl}',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    } else {
+      final err = widget.apiServer.errorMessage.value;
+      Get.snackbar(
+        'Failed to Update Port',
+        err.isNotEmpty ? err : 'Could not bind to port $parsed.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final apiServer = widget.apiServer;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.bgPanel,
+        border: Border.all(color: context.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Obx(() {
+        final running = apiServer.isRunning.value;
+        final starting = apiServer.isStarting.value;
+        final ready = apiServer.hasLoadedModel;
+        final busy = apiServer.isBusy;
+        final portVal = apiServer.port.value;
+        if (_lastSyncedPort != portVal && _portCtrl.text != portVal.toString()) {
+          _lastSyncedPort = portVal;
+          _portCtrl.text = portVal.toString();
+        }
+
+        final statusText = starting
+            ? 'Starting…'
+            : running
+                ? ready
+                    ? busy
+                        ? 'Busy'
+                        : 'Running'
+                    : 'No model loaded'
+                : 'Stopped';
+        final statusBase = running && ready
+            ? AppColors.green
+            : (running || starting)
+                ? AppColors.orange
+                : context.textD;
+        final statusFg = running && ready
+            ? context.greenText
+            : (running || starting)
+                ? context.orangeText
+                : context.textM;
+
+        final token = apiServer.authToken.value;
+        final maskedToken = token.isEmpty
+            ? '(generated on start)'
+            : _revealToken
+                ? token
+                : '${token.substring(0, token.length > 6 ? 6 : 2)}${'•' * 16}';
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SwitchListTile(
+              title: Text(
+                'Local API server',
+                style: TextStyle(color: context.text, fontSize: 14),
+              ),
+              subtitle: Text(
+                running
+                    ? 'OpenAI-compatible endpoint active'
+                    : 'Enable to serve OpenAI-compatible requests',
+                style: TextStyle(color: context.textD, fontSize: 12),
+              ),
+              secondary: Icon(
+                Icons.api_rounded,
+                color: running ? context.accentText : context.textM,
+              ),
+              value: running,
+              onChanged: starting
+                  ? null
+                  : (enabled) async {
+                      if (enabled) {
+                        final ok = await apiServer.start();
+                        if (!ok) {
+                          final err = apiServer.errorMessage.value;
+                          Get.snackbar(
+                            'Local API Error',
+                            err.isNotEmpty
+                                ? err
+                                : 'Could not start Local API server.',
+                            snackPosition: SnackPosition.BOTTOM,
+                          );
+                        }
+                      } else {
+                        await apiServer.stop();
+                      }
+                    },
+              activeThumbColor: AppColors.accent,
+              contentPadding: EdgeInsets.zero,
+            ),
+            const SizedBox(height: 8),
+            // Deduplicated baseUrl + status chip (shown once).
+            Row(
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: statusBase.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: statusBase.withValues(alpha: 0.35),
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    statusText,
+                    style: TextStyle(
+                      color: statusFg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SelectableText(
+                    apiServer.baseUrl,
+                    style: TextStyle(
+                      color: context.text,
+                      fontSize: 12.5,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Copy base URL',
+                  icon: Icon(Icons.copy_rounded, size: 16, color: context.textM),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: apiServer.baseUrl));
+                    Get.snackbar(
+                      'Copied',
+                      'Base URL copied.',
+                      snackPosition: SnackPosition.BOTTOM,
+                    );
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              title: Text(
+                'Allow External Connections',
+                style: TextStyle(color: context.text, fontSize: 14),
+              ),
+              subtitle: Text(
+                'Listen on 0.0.0.0 (LAN) instead of 127.0.0.1',
+                style: TextStyle(color: context.textD, fontSize: 12),
+              ),
+              value: apiServer.allInterfaces.value,
+              onChanged: starting
+                  ? null
+                  : (enabled) async {
+                      final ok = await apiServer.setAllInterfaces(enabled);
+                      if (!ok) {
+                        final err = apiServer.errorMessage.value;
+                        Get.snackbar(
+                          'Settings Error',
+                          err.isNotEmpty
+                              ? err
+                              : 'Could not update network interface binding.',
+                          snackPosition: SnackPosition.BOTTOM,
+                        );
+                      }
+                    },
+              activeThumbColor: AppColors.orange,
+              contentPadding: EdgeInsets.zero,
+            ),
+            if (apiServer.allInterfaces.value)
+              Container(
+                margin: const EdgeInsets.only(top: 4, bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.orange.withValues(alpha: 0.1),
+                  border: Border.all(
+                    color: AppColors.orange.withValues(alpha: 0.35),
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: context.orangeText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Plaintext HTTP warning: external LAN mode binds 0.0.0.0 without TLS. Your Bearer token, prompts, and replies travel unencrypted on the local network. Use only on trusted networks or behind a TLS proxy/VPN.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: context.text,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            SwitchListTile(
+              title: Text(
+                'Require API Key (Bearer Auth)',
+                style: TextStyle(color: context.text, fontSize: 14),
+              ),
+              subtitle: Text(
+                apiServer.allInterfaces.value
+                    ? 'Mandatory while external access is enabled'
+                    : 'Protect localhost requests with a token',
+                style: TextStyle(color: context.textD, fontSize: 12),
+              ),
+              value: apiServer.isAuthRequired,
+              onChanged: apiServer.allInterfaces.value
+                  ? null
+                  : (enabled) => apiServer.setAuthEnabled(enabled),
+              activeThumbColor: AppColors.accent,
+              contentPadding: EdgeInsets.zero,
+            ),
+            if (apiServer.isAuthRequired)
+              Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      maskedToken,
+                      style: TextStyle(
+                        color: context.textM,
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: _revealToken ? 'Hide API token' : 'Reveal API token',
+                    icon: Icon(
+                      _revealToken
+                          ? Icons.visibility_off_rounded
+                          : Icons.visibility_rounded,
+                      size: 18,
+                      color: context.textM,
+                    ),
+                    onPressed: () =>
+                        setState(() => _revealToken = !_revealToken),
+                  ),
+                  IconButton(
+                    tooltip: 'Copy API token',
+                    icon:
+                        Icon(Icons.copy_rounded, size: 16, color: context.textM),
+                    onPressed: token.isEmpty
+                        ? null
+                        : () {
+                            Clipboard.setData(ClipboardData(text: token));
+                            Get.snackbar(
+                              'Copied',
+                              'API token copied.',
+                              snackPosition: SnackPosition.BOTTOM,
+                            );
+                          },
+                  ),
+                  IconButton(
+                    tooltip: 'Regenerate API token',
+                    icon: Icon(
+                      Icons.refresh_rounded,
+                      size: 16,
+                      color: context.textM,
+                    ),
+                    onPressed: () {
+                      apiServer.regenerateAuthToken();
+                      Get.snackbar(
+                        'Token Rotated',
+                        'Previous API token is now invalid.',
+                        snackPosition: SnackPosition.BOTTOM,
+                      );
+                    },
+                  ),
+                ],
+              ),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _portCtrl,
+                    keyboardType: TextInputType.number,
+                    style: TextStyle(color: context.text, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Port (1024–65535)',
+                      helperText: apiServer.isAuthRequired
+                          ? 'Send Authorization: Bearer <token> header.'
+                          : 'Loopback only (127.0.0.1). Auth optional.',
+                      labelStyle: TextStyle(color: context.textM),
+                      helperStyle: TextStyle(
+                        color: context.textD,
+                        fontSize: 11,
+                      ),
+                      filled: true,
+                      fillColor: context.bgInput,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: context.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: context.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: const BorderSide(color: AppColors.accent),
+                      ),
+                    ),
+                    onFieldSubmitted: (_) => _savePort(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: starting ? null : _savePort,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.accentButtonFill,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(68, 48),
+                    elevation: 0,
+                  ),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => Get.toNamed('/api-endpoints'),
+                icon: const Icon(Icons.api_rounded, size: 18),
+                label: const Text('Sample Endpoints & Testing'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: context.text,
+                  side: BorderSide(color: context.border),
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            ),
+            if (apiServer.errorMessage.value.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                apiServer.errorMessage.value,
+                style: TextStyle(
+                  color: context.redText,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ],
+        );
+      }),
     );
   }
 }
@@ -808,114 +1045,117 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
   late double _gpuLayers;
   bool _showManual = false;
 
-  // Auto-detect the best backend and GPU layers for this device
+  /// Always defaults to CPU (`gpuLayers: 0`) on Android/iOS/Desktop so phones
+  /// don't stall or crash in vendor OpenCL drivers (opt-in experimental GPU).
   static Map<String, dynamic> _detectBestConfig() {
     if (!Platform.isAndroid && !Platform.isIOS) {
-      // Desktop: CPU is safest, Vulkan if available
-      return {'backend': 'cpu', 'gpuLayers': 0, 'reason': 'CPU mode — most compatible on desktop'};
+      return {
+        'backend': 'cpu',
+        'gpuLayers': 0,
+        'reason': 'CPU mode — most compatible and reliable default on desktop.',
+      };
     }
 
-    // Android/iOS: detect available RAM and processor count
     final cores = Platform.numberOfProcessors;
-    
-    if (cores >= 8) {
-      // High-end device (e.g. Snapdragon 8 Gen 2+, Dimensity 9000+)
-      return {
-        'backend': 'opencl',
-        'gpuLayers': 33,
-        'reason': 'OpenCL GPU — best for high-end SoC ($cores cores detected)',
-      };
-    } else if (cores >= 6) {
-      // Mid-range device
-      return {
-        'backend': 'cpu',
-        'gpuLayers': 0,
-        'reason': 'CPU mode — safe for mid-range devices ($cores cores)',
-      };
-    } else {
-      // Low-end device
-      return {
-        'backend': 'cpu',
-        'gpuLayers': 0,
-        'reason': 'CPU mode — optimized for lower-end devices ($cores cores)',
-      };
-    }
+    return {
+      'backend': 'cpu',
+      'gpuLayers': 0,
+      'reason':
+          'CPU mode — recommended safe default on mobile ($cores cores detected). '
+              'GPU backends (Vulkan/OpenCL) are experimental and can hang or fall back on some drivers.',
+    };
   }
 
   @override
   void initState() {
     super.initState();
     _backend = widget.storage.backendType;
-    _gpuLayers = widget.storage.gpuLayers.toDouble();
+    _gpuLayers = widget.storage.gpuLayers.toDouble().clamp(0, 99);
   }
 
   void _applyAutoConfig() {
     final config = _detectBestConfig();
     setState(() {
       _backend = config['backend'] as String;
-      _gpuLayers = (config['gpuLayers'] as int).toDouble();
+      _gpuLayers = (config['gpuLayers'] as int).toDouble().clamp(0, 99);
     });
     widget.storage.backendType = _backend;
     widget.storage.gpuLayers = _gpuLayers.toInt();
     Get.snackbar(
-      'Auto Config Applied',
+      'Recommended Config Applied',
       config['reason'] as String,
       snackPosition: SnackPosition.BOTTOM,
-      duration: const Duration(seconds: 2),
+      duration: const Duration(seconds: 3),
     );
   }
 
   void _saveBackend(String val) {
-    setState(() => _backend = val);
+    setState(() {
+      _backend = val;
+      if (val == 'cpu') {
+        _gpuLayers = 0;
+        widget.storage.gpuLayers = 0;
+      } else if (_gpuLayers == 0) {
+        _gpuLayers = 33;
+        widget.storage.gpuLayers = 33;
+      }
+    });
     widget.storage.backendType = val;
-    // Auto-set sensible GPU layers when switching
-    if (val == 'cpu') {
-      setState(() => _gpuLayers = 0);
-      widget.storage.gpuLayers = 0;
-    } else if (_gpuLayers == 0) {
-      setState(() => _gpuLayers = 33);
-      widget.storage.gpuLayers = 33;
-    }
   }
 
   void _saveGpuLayers(double val) {
-    setState(() => _gpuLayers = val);
-    widget.storage.gpuLayers = val.toInt();
+    final clamped = val.clamp(0.0, 99.0);
+    setState(() => _gpuLayers = clamped);
+    widget.storage.gpuLayers = clamped.toInt();
   }
 
   String get _currentConfigLabel {
     switch (_backend) {
       case 'vulkan':
-        return 'GPU (Vulkan) • ${_gpuLayers.toInt()} layers';
+        return 'GPU (Vulkan, experimental) • ${_gpuLayers.toInt()} layers';
       case 'opencl':
-        return 'GPU (OpenCL) • ${_gpuLayers.toInt()} layers';
+        return 'GPU (OpenCL, experimental) • ${_gpuLayers.toInt()} layers';
       default:
-        return 'CPU Only';
+        return 'CPU Only (Recommended)';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final autoConfig = _detectBestConfig();
+    final isGpu = _backend == 'vulkan' || _backend == 'opencl';
+    final llm = Get.find<LlmService>();
+    final modelCtrl = Get.find<ModelController>();
 
     return Container(
       decoration: BoxDecoration(
         color: context.bgPanel,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.border),
+        border: Border.all(
+          color: isGpu
+              ? AppColors.orange.withValues(alpha: 0.45)
+              : context.border,
+        ),
       ),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Recommended Auto Config ──
           Row(
             children: [
-              Icon(Icons.auto_awesome_rounded, size: 18, color: AppColors.accent),
+              Icon(
+                Icons.auto_awesome_rounded,
+                size: 18,
+                color: context.accentText,
+              ),
               const SizedBox(width: 8),
               Text(
                 'Compute Device',
-                style: TextStyle(color: context.text, fontSize: 15, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: context.text,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -926,23 +1166,24 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
           ),
           const SizedBox(height: 12),
 
-          // Recommended button
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
               onPressed: _applyAutoConfig,
               icon: const Icon(Icons.tune_rounded, size: 16),
-              label: const Text('Apply Recommended Settings'),
+              label: const Text('Apply Recommended Settings (CPU)'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
+                backgroundColor: AppColors.accentButtonFill,
                 foregroundColor: Colors.white,
                 elevation: 0,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
@@ -950,8 +1191,13 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline_rounded, size: 14, color: AppColors.accent),
+                Icon(
+                  Icons.info_outline_rounded,
+                  size: 14,
+                  color: context.accentText,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -965,12 +1211,12 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
 
           const SizedBox(height: 16),
 
-          // ── Manual Override Toggle ──
+          // Manual Override Toggle
           InkWell(
             onTap: () => setState(() => _showManual = !_showManual),
             borderRadius: BorderRadius.circular(8),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(
                 children: [
                   Icon(
@@ -980,7 +1226,7 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    'Manual Override',
+                    'Manual Override (Advanced)',
                     style: TextStyle(
                       color: context.textM,
                       fontSize: 13,
@@ -993,33 +1239,72 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
           ),
 
           if (_showManual) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Row(
               children: [
                 _buildBackendButton('CPU', 'cpu'),
                 const SizedBox(width: 8),
-                _buildBackendButton('Vulkan', 'vulkan'),
+                _buildBackendButton('Vulkan*', 'vulkan'),
                 const SizedBox(width: 8),
-                _buildBackendButton('OpenCL', 'opencl'),
+                _buildBackendButton('OpenCL*', 'opencl'),
               ],
             ),
-            const SizedBox(height: 16),
+            if (isGpu) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.orange.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: AppColors.orange.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: context.orangeText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '*Experimental: ${_backend.toUpperCase()} kernel/shader compilation can stall 30–180s or fail on Mali, Exynos, Tensor, and PowerVR GPUs. Switch back to CPU if loading hangs or crashes.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: context.text,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'GPU Layers',
-                  style: TextStyle(color: context.text, fontSize: 14),
+                Expanded(
+                  child: Text(
+                    'GPU Layers',
+                    style: TextStyle(color: context.text, fontSize: 14),
+                  ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
                     color: context.bgInput,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _gpuLayers.toInt().toString(),
-                    style: TextStyle(color: context.text, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: context.text,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
@@ -1032,7 +1317,7 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
                 overlayColor: AppColors.accent.withValues(alpha: 0.2),
               ),
               child: Slider(
-                value: _gpuLayers,
+                value: _gpuLayers.clamp(0, 99),
                 min: 0,
                 max: 99,
                 divisions: 99,
@@ -1040,10 +1325,49 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
               ),
             ),
             Text(
-              'If the app crashes when loading a model, reduce GPU layers or switch to CPU. Reload the model after changing settings.',
+              'Reload the active model after changing backend or GPU layers.',
               style: TextStyle(color: context.textD, fontSize: 11, height: 1.4),
             ),
           ],
+
+          // Show Reload Model button when settings differ from loaded runtimeStats.
+          Obx(() {
+            if (!llm.isLoaded.value || llm.isLoadingModel.value) {
+              return const SizedBox.shrink();
+            }
+            final stats = llm.runtimeStats.value;
+            final loadedBackend = stats.backendName.toLowerCase();
+            final backendMismatch = _backend == 'cpu'
+                ? loadedBackend != 'cpu' && !loadedBackend.contains('cpu')
+                : !loadedBackend.contains(_backend);
+            final layersMismatch =
+                _backend != 'cpu' && stats.resolvedGpuLayers != _gpuLayers.toInt();
+            if (!backendMismatch && !layersMismatch) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    final fname = llm.loadedModelFilename;
+                    if (fname.isNotEmpty) {
+                      modelCtrl.loadModel(fname);
+                    }
+                  },
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Reload Model to Apply Changes'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.orange,
+                    foregroundColor: AppColors.onOrange,
+                    elevation: 0,
+                    minimumSize: const Size(0, 44),
+                  ),
+                ),
+              ),
+            );
+          }),
         ],
       ),
     );
@@ -1051,24 +1375,27 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
 
   Widget _buildBackendButton(String label, String value) {
     final selected = _backend == value;
+    final fill = value == 'cpu' ? AppColors.accentButtonFill : AppColors.orange;
+    final fg = value == 'cpu' ? Colors.white : AppColors.onOrange;
     return Expanded(
       child: InkWell(
         onTap: () => _saveBackend(value),
         borderRadius: BorderRadius.circular(8),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
-            color: selected ? AppColors.accent : context.bgInput,
+            color: selected ? fill : context.bgInput,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: selected ? AppColors.accent : context.border,
+              color: selected ? fill : context.border,
             ),
           ),
           child: Center(
             child: Text(
               label,
               style: TextStyle(
-                color: selected ? Colors.white : context.text,
+                color: selected ? fg : context.text,
                 fontSize: 12,
                 fontWeight: selected ? FontWeight.bold : FontWeight.normal,
               ),
@@ -1080,7 +1407,6 @@ class _HardwareSettingsCardState extends State<_HardwareSettingsCard> {
     );
   }
 }
-
 
 class _GlobalSystemPromptField extends StatefulWidget {
   final ChatController chatCtrl;
@@ -1094,6 +1420,7 @@ class _GlobalSystemPromptField extends StatefulWidget {
 class _GlobalSystemPromptFieldState extends State<_GlobalSystemPromptField> {
   late final TextEditingController _controller;
   late final Worker _worker;
+  bool _showSaved = false;
 
   @override
   void initState() {
@@ -1119,29 +1446,47 @@ class _GlobalSystemPromptFieldState extends State<_GlobalSystemPromptField> {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: _controller,
-      maxLines: 4,
-      style: TextStyle(fontSize: 14, color: context.text, height: 1.5),
-      decoration: InputDecoration(
-        hintText: 'e.g. You are a helpful assistant...',
-        hintStyle: TextStyle(color: context.textD),
-        filled: true,
-        fillColor: context.bgInput,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: context.border),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        TextField(
+          controller: _controller,
+          maxLines: 4,
+          style: TextStyle(fontSize: 14, color: context.text, height: 1.5),
+          decoration: InputDecoration(
+            hintText: 'e.g. You are a helpful assistant...',
+            hintStyle: TextStyle(color: context.textD),
+            filled: true,
+            fillColor: context.bgInput,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: context.border),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: context.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: AppColors.accent),
+            ),
+          ),
+          onChanged: (v) {
+            widget.chatCtrl.setGlobalSystemPrompt(v);
+            if (!_showSaved) {
+              setState(() => _showSaved = true);
+            }
+          },
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: context.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.accent),
-        ),
-      ),
-      onChanged: (v) => widget.chatCtrl.setGlobalSystemPrompt(v),
+        if (_showSaved)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Saved automatically',
+              style: TextStyle(fontSize: 11, color: context.greenText),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1157,29 +1502,40 @@ class _EdgeEngineSettingsCard extends StatefulWidget {
 
 class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
   late EngineType _engineType;
+  late int _standardCtx;
   late int _edgeCtx;
   late int _edgeThreads;
+  late int _edgeBatch;
   late int _edgeMicroBatch;
 
   @override
   void initState() {
     super.initState();
     _engineType = widget.storage.engineType;
+    _standardCtx = widget.storage.contextSize;
     _edgeCtx = widget.storage.edgeContextSize;
     _edgeThreads = widget.storage.edgeThreads;
+    _edgeBatch = widget.storage.edgeBatchSize;
     _edgeMicroBatch = widget.storage.edgeMicroBatchSize;
   }
 
   void _setEngine(EngineType next) {
+    final llm = Get.find<LlmService>();
+    if (llm.isLoadingModel.value) {
+      Get.snackbar(
+        'Model Loading',
+        'Wait for or cancel the current model load before switching engines.',
+        snackPosition: SnackPosition.BOTTOM,
+      );
+      return;
+    }
+
     setState(() => _engineType = next);
     widget.storage.engineType = next;
-    try {
-      final llm = Get.find<LlmService>();
-      if (!llm.isLoaded.value) {
-        llm.activeEngineType.value = next;
-        llm.engineCapabilities.value = EngineCapabilities.forEngine(next);
-      }
-    } catch (_) {}
+    if (!llm.isLoaded.value && !llm.isLoadingModel.value) {
+      llm.activeEngineType.value = next;
+      llm.engineCapabilities.value = EngineCapabilities.forEngine(next);
+    }
     Get.snackbar(
       'Engine Selected',
       'Reload your model to apply ${next.displayName}.',
@@ -1191,6 +1547,7 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
   @override
   Widget build(BuildContext context) {
     final llm = Get.find<LlmService>();
+    final modelCtrl = Get.find<ModelController>();
     final isEdge = _engineType == EngineType.edge;
 
     return Container(
@@ -1212,7 +1569,7 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
               Icon(
                 Icons.memory_rounded,
                 size: 18,
-                color: isEdge ? AppColors.orange : AppColors.accent,
+                color: isEdge ? context.orangeText : context.accentText,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -1230,39 +1587,58 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: AppColors.orange.withValues(alpha: 0.15),
+                    color: AppColors.orange.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: const Text(
-                    'EXPERIMENTAL',
+                  child: Text(
+                    'LOW-RAM',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.orange,
+                      color: context.orangeText,
                     ),
                   ),
                 ),
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              _engineChip('Standard Engine', EngineType.standard),
-              const SizedBox(width: 8),
-              _engineChip('Edge (Low-RAM)', EngineType.edge),
-            ],
-          ),
+          Obx(() {
+            final loading = llm.isLoadingModel.value;
+            return Row(
+              children: [
+                _engineChip('Standard Engine', EngineType.standard, loading),
+                const SizedBox(width: 8),
+                _engineChip('Edge (Low-RAM)', EngineType.edge, loading),
+              ],
+            );
+          }),
           const SizedBox(height: 10),
-          Text(
-            isEdge
-                ? 'Memory-safe profile over llamadart b8638 (OS mmap, CPU-only guard, '
-                    'smaller ctx/ubatch, conservative threads). Custom Smolmaxxing '
-                    'O_DIRECT MoE expert paging is NOT linked in this build.'
-                : 'Balanced default profile over llamadart b8638 (OS mmap).',
-            style: TextStyle(fontSize: 11, color: context.textM, height: 1.4),
-          ),
-          if (isEdge) ...[
-            const SizedBox(height: 14),
+          Obx(() {
+            final runtime = llm.engineCapabilities.value.runtimeName;
+            return Text(
+              isEdge
+                  ? 'Memory-safe profile over $runtime (OS mmap, CPU-only guard, smaller ctx/batch/ubatch, conservative threads).'
+                  : 'Balanced default profile over $runtime (OS mmap).',
+              style: TextStyle(fontSize: 11, color: context.textM, height: 1.4),
+            );
+          }),
+          const SizedBox(height: 14),
+          if (!isEdge)
+            _sliderRow(
+              label: 'Context Size',
+              valueText: '$_standardCtx tokens',
+              value: _standardCtx.toDouble().clamp(512, 8192),
+              min: 512,
+              max: 8192,
+              divisions: 15,
+              activeColor: AppColors.accent,
+              onChanged: (v) {
+                final val = (v / 512).round() * 512;
+                setState(() => _standardCtx = val);
+                widget.storage.contextSize = val;
+              },
+            )
+          else ...[
             _sliderRow(
               label: 'Edge Context Size',
               valueText: '$_edgeCtx tokens',
@@ -1270,6 +1646,7 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
               min: 256,
               max: 2048,
               divisions: 7,
+              activeColor: AppColors.orange,
               onChanged: (v) {
                 final val = (v / 256).round() * 256;
                 setState(() => _edgeCtx = val);
@@ -1283,10 +1660,25 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
               min: 1,
               max: 8,
               divisions: 7,
+              activeColor: AppColors.orange,
               onChanged: (v) {
                 final val = v.round();
                 setState(() => _edgeThreads = val);
                 widget.storage.edgeThreads = val;
+              },
+            ),
+            _sliderRow(
+              label: 'Edge Batch Size',
+              valueText: '$_edgeBatch',
+              value: _edgeBatch.toDouble().clamp(32, 512),
+              min: 32,
+              max: 512,
+              divisions: 15,
+              activeColor: AppColors.orange,
+              onChanged: (v) {
+                final val = (v / 32).round() * 32;
+                setState(() => _edgeBatch = val);
+                widget.storage.edgeBatchSize = val;
               },
             ),
             _sliderRow(
@@ -1296,6 +1688,7 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
               min: 16,
               max: 128,
               divisions: 7,
+              activeColor: AppColors.orange,
               onChanged: (v) {
                 final val = (v / 16).round() * 16;
                 setState(() => _edgeMicroBatch = val);
@@ -1310,11 +1703,31 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
             final caps = llm.engineCapabilities.value;
             final stats = llm.runtimeStats.value;
             final insp = llm.lastInspection.value;
+            final loadedMismatch = llm.isLoaded.value &&
+                !llm.isLoadingModel.value &&
+                (stats.engineType != _engineType ||
+                    (isEdge && stats.contextSize != _edgeCtx) ||
+                    (!isEdge && stats.contextSize != _standardCtx));
+
+            final metricParts = <String>[];
+            if (stats.loadMs > 0) {
+              metricParts.add('Load: ${stats.loadMs.toStringAsFixed(0)} ms');
+            }
+            if (stats.lastTtftMs > 0) {
+              metricParts.add('TTFT: ${stats.lastTtftMs.toStringAsFixed(0)} ms');
+            }
+            final genTps = stats.nativeEvalTokensPerSecond > 0
+                ? stats.nativeEvalTokensPerSecond
+                : stats.lastTokensPerSecond;
+            if (genTps > 0) {
+              metricParts.add('Gen: ${genTps.toStringAsFixed(1)} t/s');
+            }
+
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Runtime Capabilities (${caps.runtimeName})',
+                  'Active Runtime (${caps.runtimeName})',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1326,11 +1739,14 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    _capBadge(context, 'OS mmap', caps.memoryMappedWeights),
-                    _capBadge(context, 'GGUF MoE Detect', caps.moeMetadataDetection),
-                    _capBadge(context, 'MoE Paging', caps.supportsMoeExpertPaging),
-                    _capBadge(context, 'O_DIRECT Stream', caps.supportsWeightStreaming),
-                    _capBadge(context, 'Core Pinning', caps.supportsThreadPinning),
+                    if (caps.memoryMappedWeights)
+                      _capBadge(context, 'OS mmap'),
+                    if (caps.moeMetadataDetection)
+                      _capBadge(context, 'GGUF MoE Detect'),
+                    if (caps.cpuOnlyOffloadGuard)
+                      _capBadge(context, 'CPU-Only Guard'),
+                    if (caps.conservativeEdgeTuning)
+                      _capBadge(context, 'Low-RAM Tuning'),
                   ],
                 ),
                 if (insp != null) ...[
@@ -1347,15 +1763,35 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
                   const SizedBox(height: 8),
                   Text(
                     'Backend: ${stats.backendName} • GPU layers: ${stats.resolvedGpuLayers}'
-                    '${stats.usedCpuFallback ? ' (CPU fallback)' : ''}\n'
-                    'Load: ${stats.loadMs.toStringAsFixed(0)} ms • '
-                    'TTFT: ${stats.lastTtftMs.toStringAsFixed(0)} ms • '
-                    'Gen: ${stats.lastTokensPerSecond.toStringAsFixed(1)} t/s',
+                    '${stats.usedCpuFallback ? ' (CPU fallback)' : ''}'
+                    '${metricParts.isNotEmpty ? '\n${metricParts.join(' • ')}' : ''}',
                     style: TextStyle(
                       fontSize: 11,
                       fontFamily: 'monospace',
                       color: context.text,
                       height: 1.4,
+                    ),
+                  ),
+                ],
+                if (loadedMismatch) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        final fname = llm.loadedModelFilename;
+                        if (fname.isNotEmpty) {
+                          modelCtrl.loadModel(fname, engineType: _engineType);
+                        }
+                      },
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Reload Model with New Settings'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.orange,
+                        foregroundColor: AppColors.onOrange,
+                        elevation: 0,
+                        minimumSize: const Size(0, 44),
+                      ),
                     ),
                   ),
                 ],
@@ -1367,31 +1803,37 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
     );
   }
 
-  Widget _engineChip(String label, EngineType type) {
+  Widget _engineChip(String label, EngineType type, bool disabled) {
     final selected = _engineType == type;
-    final activeColor =
-        type == EngineType.edge ? AppColors.orange : AppColors.accent;
+    final fill = type == EngineType.edge
+        ? AppColors.orange
+        : AppColors.accentButtonFill;
+    final fg = type == EngineType.edge ? AppColors.onOrange : Colors.white;
     return Expanded(
       child: InkWell(
-        onTap: () => _setEngine(type),
+        onTap: disabled ? null : () => _setEngine(type),
         borderRadius: BorderRadius.circular(8),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-          decoration: BoxDecoration(
-            color: selected ? activeColor : context.bgInput,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: selected ? activeColor : context.border,
+        child: Opacity(
+          opacity: disabled ? 0.5 : 1.0,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected ? fill : context.bgInput,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected ? fill : context.border,
+              ),
             ),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: selected ? Colors.white : context.text,
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+            child: Center(
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: selected ? fg : context.text,
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                ),
               ),
             ),
           ),
@@ -1407,15 +1849,23 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
     required double min,
     required double max,
     required int divisions,
+    required Color activeColor,
     required ValueChanged<double> onChanged,
   }) {
+    final safeValue = value.clamp(min, max);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(label, style: TextStyle(fontSize: 12, color: context.text)),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12, color: context.text),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
             Text(
               valueText,
               style: TextStyle(
@@ -1427,11 +1877,11 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
           ],
         ),
         Slider(
-          value: value,
+          value: safeValue,
           min: min,
           max: max,
           divisions: divisions,
-          activeColor: AppColors.orange,
+          activeColor: activeColor,
           inactiveColor: context.border,
           onChanged: onChanged,
         ),
@@ -1439,18 +1889,22 @@ class _EdgeEngineSettingsCardState extends State<_EdgeEngineSettingsCard> {
     );
   }
 
-  Widget _capBadge(BuildContext context, String label, bool active) {
-    final color = active ? AppColors.green : context.textD;
+  Widget _capBadge(BuildContext context, String label) {
+    final greenInk = context.greenText;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: AppColors.green.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
+        border: Border.all(color: AppColors.green.withValues(alpha: 0.3)),
       ),
       child: Text(
-        '${active ? "✓" : "—"} $label',
-        style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600),
+        '✓ $label',
+        style: TextStyle(
+          fontSize: 10,
+          color: greenInk,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }

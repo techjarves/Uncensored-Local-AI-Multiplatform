@@ -1,14 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
-import '../theme/app_colors.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/theme_controller.dart';
+import '../routes/app_routes.dart';
+import '../services/inference/inference_engine.dart';
 import '../services/llm_service.dart';
-import '../widgets/chat_sidebar.dart';
+import '../theme/app_colors.dart';
 import '../widgets/chat_bubble.dart';
-import '../widgets/typing_indicator.dart';
+import '../widgets/chat_sidebar.dart';
 import 'model_library_screen.dart';
 import 'settings_screen.dart';
 
@@ -26,9 +30,14 @@ class _HomeScreenState extends State<HomeScreen> {
   final _themeCtrl = Get.find<ThemeController>();
   final _msgController = TextEditingController();
   final _scrollController = ScrollController();
+  final _inputFocusNode = FocusNode();
+
   bool _sidebarOpen = true;
   bool _autoScrollToBottom = true;
+  bool _hasInputText = false;
   String? _lastRenderedChatId;
+  Worker? _streamScrollWorker;
+  int _lastJumpMs = 0;
 
   // Mobile bottom nav index: 0=Chat, 1=Models, 2=Settings
   int _mobileTabIndex = 0;
@@ -41,14 +50,33 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _scrollController.addListener(_handleChatScroll);
+    _msgController.addListener(_handleInputChanged);
+    // Throttled jumpTo during streaming — never fights 200ms animateTo every 40ms.
+    _streamScrollWorker = ever(_chatCtrl.streamingText, (_) {
+      if (!_autoScrollToBottom) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastJumpMs < 80) return;
+      _lastJumpMs = now;
+      _jumpToBottom();
+    });
   }
 
   @override
   void dispose() {
+    _streamScrollWorker?.dispose();
+    _msgController.removeListener(_handleInputChanged);
     _scrollController.removeListener(_handleChatScroll);
     _scrollController.dispose();
     _msgController.dispose();
+    _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  void _handleInputChanged() {
+    final hasText = _msgController.text.trim().isNotEmpty;
+    if (hasText != _hasInputText) {
+      setState(() => _hasInputText = hasText);
+    }
   }
 
   void _handleChatScroll() {
@@ -62,24 +90,20 @@ class _HomeScreenState extends State<HomeScreen> {
     return position.maxScrollExtent - position.pixels <= 120;
   }
 
-  void _scrollToBottom({bool force = false}) {
+  void _jumpToBottom({bool force = false}) {
     if (!force && !_autoScrollToBottom) return;
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        if (!force && !_autoScrollToBottom) return;
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
+      if (_scrollController.hasClients && (force || _autoScrollToBottom)) {
+        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
       }
     });
   }
 
   void _send() {
     final text = _msgController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || !_llm.isLoaded.value || _chatCtrl.isGenerating.value) {
+      return;
+    }
 
     if (_chatCtrl.activeChat == null) {
       _chatCtrl.newChat();
@@ -91,7 +115,22 @@ class _HomeScreenState extends State<HomeScreen> {
       text,
       modelFilename: _modelCtrl.selectedModelFilename.value,
     );
-    _scrollToBottom(force: true);
+    _jumpToBottom(force: true);
+  }
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      final isDesktopPlatform =
+          !Platform.isAndroid && !Platform.isIOS;
+      final shiftPressed = HardwareKeyboard.instance.isShiftPressed;
+      if (isDesktopPlatform && !shiftPressed) {
+        _send();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -102,153 +141,386 @@ class _HomeScreenState extends State<HomeScreen> {
     return Stack(
       children: [
         if (isDesktop) _buildDesktopLayout() else _buildMobileLayout(),
-        // ── Global model loading overlay ──
-        _buildLoadingOverlay(),
+        // ── Global model import overlay ──
+        _buildImportOverlay(),
       ],
     );
   }
 
-  Widget _buildLoadingOverlay() {
+  Widget _buildImportOverlay() {
     return Obx(() {
       if (!_modelCtrl.isImportingModel.value) return const SizedBox.shrink();
 
-      final progress = _modelCtrl.loadingProgress.value;
+      final progress = _modelCtrl.importProgress.value;
       final percent = (progress * 100).clamp(0, 100).toInt();
-      final msg = _modelCtrl.loadingStatusMsg.value;
-      final filename = _modelCtrl.loadingModelFilename.value ?? 'Model';
+      final msg = _modelCtrl.importStatusMsg.value;
+      final filename = _modelCtrl.importFilename.value ?? 'Model';
+      final sizeGb = _modelCtrl.importSizeGb.value;
+      final showAndroidLargeHint =
+          Platform.isAndroid && progress == 0 && sizeGb >= 5.0;
 
-      // Derive a short display name from the filename
-      final displayName = filename.endsWith('.gguf')
+      final displayName = filename.toLowerCase().endsWith('.gguf')
           ? filename.substring(0, filename.length - 5)
           : filename;
 
-      return Material(
-        color: Colors.transparent,
-        child: Container(
-          color: Colors.black.withValues(alpha: 0.55),
-          child: Center(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 40),
-              padding: const EdgeInsets.all(28),
-              decoration: BoxDecoration(
-                color: context.bgPanel,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: AppColors.accent.withValues(alpha: 0.3),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.accent.withValues(alpha: 0.1),
-                    blurRadius: 40,
-                    spreadRadius: 5,
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Circular progress
-                  SizedBox(
-                    width: 80,
-                    height: 80,
-                    child: Stack(
-                      alignment: Alignment.center,
+      return PopScope(
+        canPop: false,
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            color: Colors.black.withValues(alpha: 0.55),
+            child: Center(
+              child: SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Container(
+                    padding: const EdgeInsets.all(28),
+                    decoration: BoxDecoration(
+                      color: context.bgPanel,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: AppColors.accent.withValues(alpha: 0.3),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppColors.accent.withValues(alpha: 0.1),
+                          blurRadius: 40,
+                          spreadRadius: 5,
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         SizedBox(
                           width: 80,
                           height: 80,
-                          child: CircularProgressIndicator(
-                            value: progress <= 0 ? null : progress.clamp(0.0, 1.0),
-                            strokeWidth: 5,
-                            backgroundColor: context.border,
-                            valueColor: const AlwaysStoppedAnimation(
-                              AppColors.accent,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              SizedBox(
+                                width: 80,
+                                height: 80,
+                                child: CircularProgressIndicator(
+                                  value: progress <= 0
+                                      ? null
+                                      : progress.clamp(0.0, 1.0),
+                                  strokeWidth: 5,
+                                  backgroundColor: context.border,
+                                  valueColor: const AlwaysStoppedAnimation(
+                                    AppColors.accent,
+                                  ),
+                                ),
+                              ),
+                              if (percent > 0)
+                                Text(
+                                  '$percent%',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    color: context.text,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  Icons.hourglass_empty_rounded,
+                                  size: 24,
+                                  color: context.textD,
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        Text(
+                          displayName,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: context.text,
+                          ),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          msg.isNotEmpty ? msg : 'Importing file…',
+                          style: TextStyle(fontSize: 12, color: context.textM),
+                          textAlign: TextAlign.center,
+                        ),
+                        if (showAndroidLargeHint) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            'Large models (5GB+) can take 30–50 seconds for Android to cache. Please wait.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: context.textD,
+                              fontStyle: FontStyle.italic,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () => _modelCtrl.cancelImport(),
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            label: const Text('Cancel'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: context.redText,
+                              minimumSize: const Size(0, 44),
+                              side: BorderSide(
+                                color: AppColors.red.withValues(alpha: 0.4),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
                             ),
                           ),
                         ),
-                        if (percent > 0)
-                          Text(
-                            '$percent%',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: context.text,
-                            ),
-                          ),
-                        if (percent <= 0)
-                          Icon(
-                            Icons.hourglass_empty_rounded,
-                            size: 24,
-                            color: context.textD,
-                          ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
-
-                  // Model name
-                  Text(
-                    displayName,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: context.text,
-                    ),
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Status message
-                  Text(
-                    msg.isNotEmpty ? msg : 'Importing file...',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: context.textM,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 12),
-                  
-                  // Hint for large models
-                  if (progress == 0)
-                    Text(
-                      'Large models (5GB+) take about 30-50 seconds for Android to process. Please wait.',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: context.textD,
-                        fontStyle: FontStyle.italic,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  const SizedBox(height: 20),
-
-                  // Cancel button
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: () => _modelCtrl.cancelImport(),
-                      icon: const Icon(Icons.close_rounded, size: 16),
-                      label: const Text('Cancel'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.red,
-                        side: BorderSide(
-                          color: AppColors.red.withValues(alpha: 0.4),
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ),
       );
+    });
+  }
+
+  /// Unified loading & error banner shown on BOTH mobile and desktop.
+  Widget _buildUnifiedLoadingBanner() {
+    return Obx(() {
+      if (_llm.isLoadingModel.value) {
+        final stage = _llm.loadingStage.value;
+        final msg = _llm.loadingStatusMsg.value;
+        final elapsed = _llm.loadingElapsedSeconds.value;
+        final isIndet = _llm.isLoadingIndeterminate.value;
+        final progress = _llm.loadingProgress.value;
+        final cpuFallback = _llm.usedCpuFallback.value ||
+            stage == LoadStage.fallingBackToCpu;
+        final stalled = _llm.isLoadingStalled.value &&
+            !_modelCtrl.stallDismissed.value;
+        final orangeInk = context.orangeText;
+        final label = msg.isNotEmpty ? msg : ModelController.labelForStage(stage);
+
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.orange.withValues(alpha: 0.1),
+            border: Border(
+              bottom: BorderSide(color: AppColors.orange.withValues(alpha: 0.35)),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation(AppColors.orange),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 12, color: context.text),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppColors.orange.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      ModelController.formatElapsed(elapsed),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'monospace',
+                        color: orangeInk,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  TextButton.icon(
+                    onPressed: _modelCtrl.cancelLoadModel,
+                    style: TextButton.styleFrom(
+                      foregroundColor: context.redText,
+                      minimumSize: const Size(56, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 16),
+                    label: const Text(
+                      'Stop',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: (isIndet || progress <= 0.0)
+                      ? null
+                      : progress.clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: context.border,
+                  valueColor: const AlwaysStoppedAnimation(AppColors.orange),
+                ),
+              ),
+              if (cpuFallback) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'GPU load failed — falling back to CPU (safe mode).',
+                  style: TextStyle(fontSize: 11, color: orangeInk),
+                ),
+              ] else if (elapsed >= 20 && !stalled) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Large models can take 30–90 seconds on mobile RAM.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: context.textD,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+              ],
+              if (stalled) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Taking longer than expected (>60s):',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: orangeInk,
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: _modelCtrl.dismissStallWarning,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        foregroundColor: context.text,
+                        side: BorderSide(color: context.border),
+                      ),
+                      child: const Text('Keep Waiting',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                    OutlinedButton(
+                      onPressed: _modelCtrl.cancelLoadModel,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        foregroundColor: context.redText,
+                        side: BorderSide(
+                          color: AppColors.red.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child:
+                          const Text('Cancel', style: TextStyle(fontSize: 11)),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        final fname = _llm.loadingModelFilename.value;
+                        _modelCtrl.cancelLoadModel();
+                        if (fname.isNotEmpty) {
+                          _modelCtrl.loadModel(
+                            fname,
+                            engineType: EngineType.edge,
+                          );
+                        }
+                      },
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        backgroundColor: AppColors.orange,
+                        foregroundColor: AppColors.onOrange,
+                        elevation: 0,
+                      ),
+                      child: const Text('Try Edge (CPU)',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        );
+      }
+
+      // Show inline dismissible error banner if last load failed.
+      final err = _modelCtrl.loadError.value;
+      if (err.isNotEmpty && !_llm.isLoaded.value) {
+        final redInk = context.redText;
+        final lastFile = _modelCtrl.selectedModelFilename.value;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.red.withValues(alpha: 0.08),
+            border: Border(
+              bottom: BorderSide(color: AppColors.red.withValues(alpha: 0.3)),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline_rounded, size: 18, color: redInk),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Load failed: $err',
+                  style: TextStyle(fontSize: 12, color: context.text),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (lastFile != null)
+                TextButton(
+                  onPressed: () => _modelCtrl.loadModel(lastFile),
+                  style: TextButton.styleFrom(
+                    foregroundColor: redInk,
+                    minimumSize: const Size(48, 36),
+                  ),
+                  child: const Text('Retry', style: TextStyle(fontSize: 12)),
+                ),
+              TextButton(
+                onPressed: () => Get.toNamed(AppRoutes.logs),
+                style: TextButton.styleFrom(
+                  foregroundColor: context.textM,
+                  minimumSize: const Size(48, 36),
+                ),
+                child: const Text('Logs', style: TextStyle(fontSize: 12)),
+              ),
+              IconButton(
+                tooltip: 'Dismiss',
+                icon: Icon(Icons.close_rounded, size: 16, color: context.textM),
+                onPressed: () => _modelCtrl.loadError.value = '',
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+            ],
+          ),
+        );
+      }
+
+      return const SizedBox.shrink();
     });
   }
 
@@ -260,13 +532,11 @@ class _HomeScreenState extends State<HomeScreen> {
       key: _mobileScaffoldKey,
       backgroundColor: context.bg,
       resizeToAvoidBottomInset: true,
-      // ── Left drawer for chat history ──
       drawer: Drawer(
         backgroundColor: context.bg,
         child: SafeArea(
           child: Column(
             children: [
-              // Drawer header
               Container(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
                 decoration: BoxDecoration(
@@ -299,7 +569,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     const Spacer(),
-                    // New chat button in drawer header
                     IconButton(
                       icon: Icon(
                         Icons.edit_square,
@@ -308,14 +577,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       onPressed: () {
                         _chatCtrl.newChat();
-                        Navigator.pop(context); // close drawer
+                        Navigator.pop(context);
                       },
                       tooltip: 'New Chat',
                     ),
                   ],
                 ),
               ),
-              // Chat list
               Expanded(
                 child: ChatSidebar(
                   onNewChat: () {
@@ -335,15 +603,12 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
       body: SafeArea(
-        bottom: false, // let the bottom nav handle the safe area
+        bottom: false,
         child: IndexedStack(
           index: _mobileTabIndex,
           children: [
-            // Tab 0: Chat
             _buildMobileChatTab(),
-            // Tab 1: Models
             const ModelLibraryScreen(embedded: true),
-            // Tab 2: Settings
             const SettingsScreen(embedded: true),
           ],
         ),
@@ -364,25 +629,25 @@ class _HomeScreenState extends State<HomeScreen> {
           destinations: [
             NavigationDestination(
               icon: Icon(Icons.chat_outlined, color: context.textM),
-              selectedIcon: const Icon(
+              selectedIcon: Icon(
                 Icons.chat_rounded,
-                color: AppColors.accent,
+                color: context.accentText,
               ),
               label: 'Chat',
             ),
             NavigationDestination(
               icon: Icon(Icons.widgets_outlined, color: context.textM),
-              selectedIcon: const Icon(
+              selectedIcon: Icon(
                 Icons.widgets_rounded,
-                color: AppColors.accent,
+                color: context.accentText,
               ),
               label: 'Models',
             ),
             NavigationDestination(
               icon: Icon(Icons.settings_outlined, color: context.textM),
-              selectedIcon: const Icon(
+              selectedIcon: Icon(
                 Icons.settings_rounded,
-                color: AppColors.accent,
+                color: context.accentText,
               ),
               label: 'Settings',
             ),
@@ -395,78 +660,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMobileChatTab() {
     return Column(
       children: [
-        // Mobile top bar — minimal with SafeArea for status bar
-        SafeArea(
-          bottom: false,
-          child: _buildMobileTopBar(),
-        ),
-        // Model loading progress banner
-        Obx(() {
-          if (!_modelCtrl.isLoadingModel.value) return const SizedBox.shrink();
-          final progress = _modelCtrl.loadingProgress.value;
-          final percent = (progress * 100).clamp(0, 100).toInt();
-          final msg = _modelCtrl.loadingStatusMsg.value;
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.orange.withValues(alpha: 0.1),
-              border: Border(
-                bottom: BorderSide(color: AppColors.orange.withValues(alpha: 0.3)),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation(AppColors.orange),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        msg.isNotEmpty ? msg : 'Loading model...',
-                        style: TextStyle(fontSize: 12, color: context.text),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.orange.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        '$percent%',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.orange,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: LinearProgressIndicator(
-                    value: progress.clamp(0.0, 1.0),
-                    minHeight: 4,
-                    backgroundColor: context.border,
-                    valueColor: const AlwaysStoppedAnimation(AppColors.orange),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }),
-        // Chat area
+        // Single SafeArea lives on parent Scaffold body — avoid double top padding.
+        _buildMobileTopBar(),
+        _buildUnifiedLoadingBanner(),
         Expanded(child: _buildChatArea()),
       ],
     );
@@ -482,76 +678,78 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Row(
         children: [
-          // Sidebar / history button — opens drawer from left
           IconButton(
             icon: Icon(Icons.menu_rounded, size: 22, color: context.textM),
             onPressed: () => _mobileScaffoldKey.currentState?.openDrawer(),
             tooltip: 'Chat History',
           ),
-
-          // Model selector dropdown
           Expanded(
             child: Center(
               child: Obx(() {
-                final fname = _modelCtrl.selectedModelFilename.value;
+                final fname = _llm.loadedModelFilename.isNotEmpty
+                    ? _llm.loadedModelFilename
+                    : _modelCtrl.selectedModelFilename.value;
                 final info = fname != null
                     ? _modelCtrl.getModelInfo(fname)
                     : null;
                 final loaded = _llm.isLoaded.value;
                 final isLoading = _llm.isLoadingModel.value;
+                final elapsed =
+                    ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
                 final label = isLoading
-                    ? 'Loading...'
+                    ? 'Loading · $elapsed'
                     : loaded
-                    ? (info?.name ?? fname ?? 'Model')
-                    : 'No model selected';
+                        ? (info?.name ?? fname ?? 'Model')
+                        : 'Select model';
 
-                return GestureDetector(
+                return InkWell(
                   onTap: () => _showModelPicker(context),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Status dot
-                      Container(
-                        width: 7,
-                        height: 7,
-                        margin: const EdgeInsets.only(right: 6),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isLoading
-                              ? AppColors.orange
-                              : loaded
-                              ? AppColors.green
-                              : AppColors.red,
-                        ),
-                      ),
-                      Flexible(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: loaded
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: loaded ? context.text : context.textD,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isLoading
+                                ? AppColors.orange
+                                : loaded
+                                    ? AppColors.green
+                                    : AppColors.red,
                           ),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 18,
-                        color: context.textM,
-                      ),
-                    ],
+                        Flexible(
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight:
+                                  loaded ? FontWeight.w600 : FontWeight.w500,
+                              color: loaded ? context.text : context.textM,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: context.textM,
+                        ),
+                      ],
+                    ),
                   ),
                 );
               }),
             ),
           ),
-
-          // New chat button — on the right
           IconButton(
             icon: Icon(Icons.edit_square, size: 20, color: context.textM),
             onPressed: () => _chatCtrl.newChat(),
@@ -563,9 +761,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _showModelPicker(BuildContext context) {
-    final downloaded = _modelCtrl.downloadedModels;
-    if (downloaded.isEmpty) {
-      // No models — nudge user to Models tab
+    if (_modelCtrl.downloadedModels.isEmpty) {
       setState(() => _mobileTabIndex = 1);
       return;
     }
@@ -579,167 +775,192 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Drag handle
-              Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 12),
-                decoration: BoxDecoration(
-                  color: context.textD,
-                  borderRadius: BorderRadius.circular(2),
+          child: Obx(() {
+            final downloaded = _modelCtrl.downloadedModels;
+            final loadedFilename = _llm.loadedModelFilename;
+            final isAnyLoaded = _llm.isLoaded.value;
+            final isAnyLoading = _llm.isLoadingModel.value;
+            final loadingFilename = _llm.loadingModelFilename.value;
+            final elapsed =
+                ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: context.textD,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Text(
-                      'Select Model',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: context.text,
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Select Model',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: context.text,
+                        ),
                       ),
-                    ),
-                    const Spacer(),
-                    // Unload button if model is loaded
-                    Obx(() {
-                      if (_llm.isLoaded.value) {
-                        return TextButton.icon(
+                      const Spacer(),
+                      if (isAnyLoaded)
+                        TextButton.icon(
                           onPressed: () {
                             _modelCtrl.unloadCurrentModel();
                             Navigator.pop(context);
                           },
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.eject_rounded,
                             size: 16,
-                            color: AppColors.orange,
+                            color: context.orangeText,
                           ),
-                          label: const Text(
+                          label: Text(
                             'Unload',
                             style: TextStyle(
                               fontSize: 13,
-                              color: AppColors.orange,
+                              color: context.orangeText,
                             ),
                           ),
-                        );
-                      }
-                      return const SizedBox.shrink();
-                    }),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        setState(() => _mobileTabIndex = 1);
-                      },
-                      child: const Text(
-                        'Browse All',
-                        style: TextStyle(fontSize: 13, color: AppColors.accent),
+                        ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          setState(() => _mobileTabIndex = 1);
+                        },
+                        child: Text(
+                          'Browse All',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: context.accentText,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              // Model list
-              ...downloaded.map((filename) {
-                final info = _modelCtrl.getModelInfo(filename);
-                final isActive =
-                    _modelCtrl.selectedModelFilename.value == filename &&
-                    _llm.isLoaded.value;
-                final isLoading =
-                    _modelCtrl.loadingModelFilename.value == filename;
-                return ListTile(
-                  dense: true,
-                  leading: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: isActive
-                          ? AppColors.green.withValues(alpha: 0.15)
-                          : isLoading
-                          ? AppColors.orange.withValues(alpha: 0.15)
-                          : context.bgHover,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: isLoading
-                        ? const Padding(
-                            padding: EdgeInsets.all(8),
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.orange,
-                            ),
-                          )
-                        : Icon(
-                            isActive
-                                ? Icons.check_rounded
-                                : Icons.smart_toy_outlined,
-                            size: 16,
-                            color: isActive ? AppColors.green : context.textM,
+                const SizedBox(height: 4),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: downloaded.map((filename) {
+                      final info = _modelCtrl.getModelInfo(filename);
+                      final isActive =
+                          isAnyLoaded && loadedFilename == filename;
+                      final isLoading =
+                          isAnyLoading && loadingFilename == filename;
+                      final subtitleParts = <String>[];
+                      if (info != null && info.sizeGb > 0) {
+                        subtitleParts
+                            .add('${info.sizeGb.toStringAsFixed(2)} GB');
+                      }
+                      if (info != null && info.minRamGb > 0) {
+                        subtitleParts.add('Min ${info.minRamGb} GB RAM');
+                      }
+
+                      return ListTile(
+                        dense: true,
+                        leading: Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? AppColors.green.withValues(alpha: 0.15)
+                                : isLoading
+                                    ? AppColors.orange.withValues(alpha: 0.15)
+                                    : context.bgHover,
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                  ),
-                  title: Text(
-                    info?.name ?? filename,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
-                      color: context.text,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: info != null
-                      ? Text(
-                          '${info.sizeGb} GB • Min ${info.minRamGb} GB RAM',
-                          style: TextStyle(fontSize: 11, color: context.textD),
-                        )
-                      : null,
-                  trailing: isActive
-                      ? const Text(
-                          'Active',
+                          child: isLoading
+                              ? const Padding(
+                                  padding: EdgeInsets.all(8),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.orange,
+                                  ),
+                                )
+                              : Icon(
+                                  isActive
+                                      ? Icons.check_rounded
+                                      : Icons.smart_toy_outlined,
+                                  size: 16,
+                                  color: isActive
+                                      ? context.greenText
+                                      : context.textM,
+                                ),
+                        ),
+                        title: Text(
+                          info?.name ?? filename,
                           style: TextStyle(
-                            fontSize: 11,
-                            color: AppColors.green,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                            fontWeight:
+                                isActive ? FontWeight.w600 : FontWeight.w400,
+                            color: context.text,
                           ),
-                        )
-                      : isLoading
-                      ? const Text(
-                          'Loading...',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AppColors.orange,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        )
-                      : null,
-                  onTap: () {
-                    Navigator.pop(context);
-                    if (!isActive && !isLoading) {
-                      _modelCtrl.loadModel(filename);
-                    }
-                  },
-                );
-              }),
-              const SizedBox(height: 8),
-            ],
-          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: subtitleParts.isNotEmpty
+                            ? Text(
+                                subtitleParts.join(' • '),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: context.textD,
+                                ),
+                              )
+                            : null,
+                        trailing: isActive
+                            ? Text(
+                                'Active',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: context.greenText,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              )
+                            : isLoading
+                                ? Text(
+                                    elapsed,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                      color: context.orangeText,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  )
+                                : null,
+                        onTap: () {
+                          Navigator.pop(context);
+                          if (!isActive && !isLoading) {
+                            _modelCtrl.loadModel(filename);
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            );
+          }),
         ),
       ),
     );
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // DESKTOP LAYOUT — Sidebar + Top bar
+  // DESKTOP LAYOUT — Sidebar + Top bar + Unified Loading Banner
   // ═══════════════════════════════════════════════════════════════
   Widget _buildDesktopLayout() {
     return Scaffold(
       backgroundColor: context.bg,
       body: Row(
         children: [
-          // Sidebar
           if (_sidebarOpen)
             SizedBox(
               width: 260,
@@ -757,12 +978,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-
-          // Main content
           Expanded(
             child: Column(
               children: [
                 _buildDesktopTopBar(),
+                _buildUnifiedLoadingBanner(),
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(
@@ -789,7 +1009,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Row(
         children: [
-          // Sidebar toggle
           IconButton(
             icon: Icon(
               _sidebarOpen
@@ -801,53 +1020,74 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () => setState(() => _sidebarOpen = !_sidebarOpen),
             tooltip: 'Toggle sidebar',
           ),
-
           const SizedBox(width: 8),
 
-          // Model selector dropdown
-          Obx(() {
-            final fname = _modelCtrl.selectedModelFilename.value;
-            final info = fname != null ? _modelCtrl.getModelInfo(fname) : null;
-            return InkWell(
-              onTap: () => Get.toNamed('/models'),
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: context.bgHover.withValues(alpha: 0.5),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      info?.name ?? (fname ?? 'Select Model'),
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: context.text,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 20,
-                      color: context.textM,
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
+          // Model selector dropdown — wrapped in Flexible to avoid RenderFlex overflow.
+          Flexible(
+            child: Obx(() {
+              final loaded = _llm.isLoaded.value;
+              final loadedName = _llm.loadedModelFilename;
+              final selectedName = _modelCtrl.selectedModelFilename.value;
+              final fname = loaded && loadedName.isNotEmpty
+                  ? loadedName
+                  : selectedName;
+              final info =
+                  fname != null ? _modelCtrl.getModelInfo(fname) : null;
+              final baseLabel = info?.name ?? (fname ?? 'Select Model');
+              final displayLabel = !loaded && fname != null
+                  ? '$baseLabel (unloaded)'
+                  : baseLabel;
 
+              return InkWell(
+                onTap: () => Get.toNamed('/models'),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    color: context.bgHover.withValues(alpha: 0.5),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          displayLabel,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: loaded ? context.text : context.textM,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 20,
+                        color: context.textM,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ),
+
+          const SizedBox(width: 12),
           const Spacer(),
 
-          // Engine status
-          Obx(
-            () => Row(
+          // Engine status (single source of truth: LlmService)
+          Obx(() {
+            final isLoading = _llm.isLoadingModel.value;
+            final isLoaded = _llm.isLoaded.value;
+            final elapsed =
+                ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
+            return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
@@ -855,68 +1095,51 @@ class _HomeScreenState extends State<HomeScreen> {
                   height: 8,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: _llm.isLoadingModel.value
+                    color: isLoading
                         ? AppColors.orange
-                        : _llm.isLoaded.value
-                        ? AppColors.green
-                        : AppColors.red,
+                        : isLoaded
+                            ? AppColors.green
+                            : AppColors.red,
                   ),
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  _llm.isLoadingModel.value
-                      ? 'Loading... ${(_llm.loadingProgress.value * 100).toInt()}%'
-                      : _llm.isLoaded.value
-                      ? 'Ready'
-                      : 'No Model',
+                  isLoading
+                      ? 'Loading · $elapsed'
+                      : isLoaded
+                          ? 'Ready'
+                          : 'No Model',
                   style: TextStyle(fontSize: 12, color: context.textD),
                 ),
-                if (_llm.isLoaded.value && !_llm.isLoadingModel.value) ...[
-                  const SizedBox(width: 8),
-                  // Unload button on desktop
-                  InkWell(
-                    onTap: () => _modelCtrl.unloadCurrentModel(),
-                    borderRadius: BorderRadius.circular(4),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
+                if (isLoaded && !isLoading) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Unload model from memory',
+                    child: TextButton.icon(
+                      onPressed: () => _modelCtrl.unloadCurrentModel(),
+                      style: TextButton.styleFrom(
+                        foregroundColor: context.orangeText,
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.eject_rounded,
-                            size: 14,
-                            color: AppColors.orange,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            'Unload',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: context.textD,
-                            ),
-                          ),
-                        ],
-                      ),
+                      icon: const Icon(Icons.eject_rounded, size: 15),
+                      label:
+                          const Text('Unload', style: TextStyle(fontSize: 12)),
                     ),
                   ),
                 ],
                 if (_llm.isGenerating.value) ...[
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Text(
                     '${_llm.tokensPerSecond.value.toStringAsFixed(1)} t/s',
                     style: TextStyle(fontSize: 12, color: context.textM),
                   ),
                 ],
               ],
-            ),
-          ),
+            );
+          }),
 
-          const SizedBox(width: 8),
-
-          // Theme toggle
+          const SizedBox(width: 4),
           Obx(
             () => IconButton(
               icon: Icon(
@@ -930,8 +1153,6 @@ class _HomeScreenState extends State<HomeScreen> {
               tooltip: 'Toggle theme',
             ),
           ),
-
-          // Settings
           IconButton(
             icon: Icon(Icons.settings_outlined, size: 20, color: context.textM),
             onPressed: () => Get.toNamed('/settings'),
@@ -958,36 +1179,37 @@ class _HomeScreenState extends State<HomeScreen> {
             if (_lastRenderedChatId != chat.id) {
               _lastRenderedChatId = chat.id;
               _autoScrollToBottom = true;
-              _scrollToBottom(force: true);
+              _jumpToBottom(force: true);
             }
 
-            _scrollToBottom();
+            final activeChatId = chat.id;
+            final isGen = _chatCtrl.isGenerating.value;
+            final streamingChatId = _chatCtrl.streamingChatId.value;
+            final streamingKey = _chatCtrl.streamingMessageKey.value;
+            final messages = chat.messages;
 
             return ListView.builder(
               controller: _scrollController,
               padding: const EdgeInsets.symmetric(vertical: 16),
-              itemCount:
-                  chat.messages.length + (_chatCtrl.isGenerating.value ? 1 : 0),
+              itemCount: messages.length,
               itemBuilder: (context, index) {
-                if (index < chat.messages.length) {
-                  final msg = chat.messages[index];
-                  // Show speed on the last AI message
-                  final isLastAi =
-                      msg.isAssistant && index == chat.messages.length - 1;
-                  return ChatBubble(message: msg, showSpeed: isLastAi);
-                }
-                return const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: TypingIndicator(),
-                  ),
+                final msg = messages[index];
+                final msgKey = ChatController.keyForMessage(msg);
+                final isStreaming = isGen &&
+                    streamingChatId == activeChatId &&
+                    streamingKey == msgKey;
+                final isLastAi =
+                    msg.isAssistant && index == messages.length - 1;
+                return ChatBubble(
+                  key: ValueKey('${activeChatId}_$msgKey'),
+                  message: msg,
+                  showSpeed: isLastAi,
+                  isStreaming: isStreaming,
                 );
               },
             );
           }),
         ),
-
         _buildInputArea(),
       ],
     );
@@ -1027,7 +1249,7 @@ class _HomeScreenState extends State<HomeScreen> {
               () => Text(
                 _llm.isLoaded.value
                     ? 'Type a message below to get started.'
-                    : 'Select a model first to begin chatting.',
+                    : 'Load a model from the Models tab to begin chatting.',
                 style: TextStyle(fontSize: 14, color: context.textM),
                 textAlign: TextAlign.center,
               ),
@@ -1048,7 +1270,8 @@ class _HomeScreenState extends State<HomeScreen> {
           borderRadius: BorderRadius.circular(24),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: context.isDark ? 0.15 : 0.04),
+              color:
+                  Colors.black.withValues(alpha: context.isDark ? 0.15 : 0.04),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -1057,48 +1280,62 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            // Text field
             Expanded(
-              child: TextField(
-                controller: _msgController,
-                maxLines: 5,
-                minLines: 1,
-                textInputAction: TextInputAction.newline,
-                style: TextStyle(
-                  fontSize: 15,
-                  color: context.text,
-                  height: 1.4,
-                ),
-                decoration: InputDecoration(
-                  hintText: 'Ask anything...',
-                  hintStyle: TextStyle(color: context.textD),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.fromLTRB(24, 14, 8, 14),
-                ),
-                onSubmitted: (_) => _send(),
+              child: Focus(
+                focusNode: _inputFocusNode,
+                onKeyEvent: _handleInputKeyEvent,
+                child: Obx(() {
+                  final loaded = _llm.isLoaded.value;
+                  return TextField(
+                    controller: _msgController,
+                    maxLines: 5,
+                    minLines: 1,
+                    textInputAction: TextInputAction.newline,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: context.text,
+                      height: 1.4,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: loaded
+                          ? 'Ask anything...'
+                          : 'Load a model first to chat…',
+                      hintStyle: TextStyle(color: context.textD),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.fromLTRB(24, 14, 8, 14),
+                    ),
+                    onSubmitted: (_) => _send(),
+                  );
+                }),
               ),
             ),
-
-            // Send / Stop
             Padding(
-              padding: const EdgeInsets.only(right: 8, bottom: 6),
-              child: Obx(
-                () => _chatCtrl.isGenerating.value
-                    ? _circleButton(
-                        icon: Icons.stop_rounded,
-                        color: AppColors.red,
-                        onTap: _chatCtrl.stopGeneration,
-                        tooltip: 'Stop',
-                      )
-                    : _circleButton(
-                        icon: Icons.arrow_upward_rounded,
-                        color: AppColors.accent,
-                        onTap: _send,
-                        tooltip: 'Send',
-                      ),
-              ),
+              padding: const EdgeInsets.only(right: 6, bottom: 4),
+              child: Obx(() {
+                final isGen = _chatCtrl.isGenerating.value;
+                final canSend = _llm.isLoaded.value && _hasInputText;
+                if (isGen) {
+                  return _circleButton(
+                    icon: Icons.stop_rounded,
+                    color: AppColors.redButtonFill,
+                    onTap: _chatCtrl.stopGeneration,
+                    tooltip: 'Stop generation',
+                  );
+                }
+                return _circleButton(
+                  icon: Icons.arrow_upward_rounded,
+                  color: canSend
+                      ? AppColors.accentButtonFill
+                      : context.border,
+                  iconColor: canSend ? Colors.white : context.textD,
+                  onTap: canSend ? _send : null,
+                  tooltip: !_llm.isLoaded.value
+                      ? 'Load a model first'
+                      : 'Send message',
+                );
+              }),
             ),
           ],
         ),
@@ -1109,19 +1346,23 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _circleButton({
     required IconData icon,
     required Color color,
-    required VoidCallback onTap,
+    Color iconColor = Colors.white,
+    required VoidCallback? onTap,
     required String tooltip,
   }) {
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          child: Icon(icon, size: 20, color: Colors.white),
+      child: Material(
+        color: color,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(icon, size: 20, color: iconColor),
+          ),
         ),
       ),
     );

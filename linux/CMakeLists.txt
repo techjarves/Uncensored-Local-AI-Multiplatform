@@ -44,6 +44,13 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
   target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${TARGET} PRIVATE
+      -fstack-protector-strong
+      "$<$<CONFIG:Release>:-U_FORTIFY_SOURCE>"
+      "$<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>")
+    target_link_options(${TARGET} PRIVATE -Wl,-z,relro,-z,now)
+  endif()
 endfunction()
 
 # Flutter library and tool build rules.

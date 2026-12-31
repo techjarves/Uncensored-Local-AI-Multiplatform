@@ -13,23 +13,41 @@ import '../services/inference/inference_engine.dart';
 import '../services/llm_service.dart';
 import '../services/log_service.dart';
 import '../services/model_manager.dart';
+import '../theme/app_colors.dart';
 
 class ModelController extends GetxController {
   final ModelManager _manager = Get.find<ModelManager>();
   final LlmService _llm = Get.find<LlmService>();
   final ChatStorageService _storage = Get.find<ChatStorageService>();
 
-  // ── Observable State ──────────────────────────────────────────
+  // ── Selection & Error State ───────────────────────────────────
   final selectedModelFilename = RxnString();
-  final loadingModelFilename = RxnString();
-  final isLoadingModel = false.obs;
-  final isImportingModel = false.obs;
-  final loadingStatusMsg = ''.obs;
-  final loadingProgress = 0.0.obs;
   final loadError = ''.obs;
+  final modelErrors = <String, String>{}.obs;
+  final stallDismissed = false.obs;
+
+  // ── Import State (strictly separated from model loading!) ─────
+  final isImportingModel = false.obs;
+  final importProgress = 0.0.obs;
+  final importStatusMsg = ''.obs;
+  final importFilename = RxnString();
+  final importSizeGb = 0.0.obs;
+  bool _importCancelled = false;
+
+  // ── Single source of truth for model loading (from LlmService) ─
+  RxBool get isLoadingModel => _llm.isLoadingModel;
+  RxDouble get loadingProgress => _llm.loadingProgress;
+  RxString get loadingStatusMsg => _llm.loadingStatusMsg;
+  RxString get loadingModelFilename => _llm.loadingModelFilename;
+  Rx<LoadStage> get loadingStage => _llm.loadingStage;
+  RxInt get loadingElapsedSeconds => _llm.loadingElapsedSeconds;
+  RxBool get isLoadingIndeterminate => _llm.isLoadingIndeterminate;
+  RxBool get usedCpuFallback => _llm.usedCpuFallback;
+  RxBool get isLoadingStalled => _llm.isLoadingStalled;
 
   /// Cached pre-load GGUF inspection metadata keyed by filename.
   final inspections = <String, ModelInspectionResult>{}.obs;
+  final Map<String, String> _inspectionFingerprints = {};
 
   final List<Worker> _workers = [];
   int _loadRequestSeq = 0;
@@ -48,17 +66,27 @@ class ModelController extends GetxController {
       selectedModelFilename.value = lastId;
     }
 
+    // Keep selectedModelFilename aligned with LlmService when loads complete.
     _workers.add(
-      ever(_llm.loadingProgress, (double progress) {
-        if (isLoadingModel.value) {
-          loadingProgress.value = progress;
+      ever(_llm.loadedModelPath, (String path) {
+        final fname = _llm.loadedModelFilename;
+        if (fname.isNotEmpty) {
+          selectedModelFilename.value = fname;
+          _storage.lastModelId = fname;
         }
       }),
     );
     _workers.add(
-      ever(_llm.loadingStatusMsg, (String msg) {
-        if (isLoadingModel.value && msg.isNotEmpty) {
-          loadingStatusMsg.value = msg;
+      ever(_llm.loadingError, (String err) {
+        if (err.isNotEmpty) {
+          loadError.value = err;
+        }
+      }),
+    );
+    _workers.add(
+      ever(_llm.isLoadingModel, (bool loading) {
+        if (loading) {
+          stallDismissed.value = false;
         }
       }),
     );
@@ -72,6 +100,18 @@ class ModelController extends GetxController {
     }
   }
 
+  void _safeSnackbar(String title, String message, {Duration? duration}) {
+    if (Get.context == null) return;
+    try {
+      Get.snackbar(
+        title,
+        message,
+        snackPosition: SnackPosition.BOTTOM,
+        duration: duration ?? const Duration(seconds: 4),
+      );
+    } catch (_) {}
+  }
+
   String _generateCustomId([int? index]) {
     final rng = Random.secure();
     final suffix = List<int>.generate(3, (_) => rng.nextInt(256))
@@ -81,25 +121,89 @@ class ModelController extends GetxController {
     return 'custom_${DateTime.now().microsecondsSinceEpoch}${idx}_$suffix';
   }
 
+  /// Concise, user-readable error summary preserving actionable details
+  /// (Android OOM, HTTP 416, SHA-256 mismatch, invalid GGUF, etc.).
+  static String formatErrorMessage(Object error) {
+    final raw = LogService.redactPaths(
+      error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim(),
+    );
+    if (raw.isEmpty) return 'Unexpected error. Check App Logs for details.';
+    if (raw.length > 220) return '${raw.substring(0, 220)}…';
+    return raw;
+  }
+
   bool isDownloading(String filename) => _manager.isDownloading(filename);
 
   DownloadState? getDownloadState(String filename) =>
       _manager.getDownloadState(filename);
 
+  String? getModelError(String filename) => modelErrors[filename];
+
+  void clearModelError(String filename) {
+    modelErrors.remove(filename);
+    if (loadError.value.isNotEmpty) {
+      loadError.value = '';
+    }
+  }
+
+  void dismissStallWarning() {
+    stallDismissed.value = true;
+  }
+
+  static String formatElapsed(int totalSeconds) {
+    final m = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  static String labelForStage(LoadStage stage) {
+    return switch (stage) {
+      LoadStage.idle => 'Idle',
+      LoadStage.unloadingPrevious => 'Unloading previous model…',
+      LoadStage.inspecting => 'Inspecting GGUF header…',
+      LoadStage.allocating => 'Allocating memory…',
+      LoadStage.loadingWeights => 'Loading model weights…',
+      LoadStage.fallingBackToCpu => 'GPU failed — retrying on CPU…',
+      LoadStage.warmingUp => 'Warming up engine…',
+      LoadStage.ready => 'Ready',
+      LoadStage.cancelled => 'Cancelled',
+      LoadStage.failed => 'Failed',
+    };
+  }
+
+  Future<String?> _fileFingerprint(String path) async {
+    try {
+      final stat = await File(path).stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      return '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Inspect a downloaded model header without loading weights into RAM.
+  /// Reuses cached result unless the file size or modification time changed.
   Future<ModelInspectionResult?> inspectDownloadedModel(
     String filename, {
     bool force = false,
   }) async {
-    if (!force && inspections.containsKey(filename)) {
-      return inspections[filename];
-    }
     try {
       final path = _manager.getModelPathByFilename(filename);
+      final fp = await _fileFingerprint(path);
+      if (!force &&
+          fp != null &&
+          _inspectionFingerprints[filename] == fp &&
+          inspections.containsKey(filename)) {
+        return inspections[filename];
+      }
       final result = await _llm.inspectModel(path);
       inspections[filename] = result;
+      if (fp != null) {
+        _inspectionFingerprints[filename] = fp;
+      }
       return result;
-    } catch (_) {
+    } catch (e) {
+      _tryGetLog()?.warn('Inspection failed for $filename: $e', source: 'Model');
       return null;
     }
   }
@@ -108,24 +212,39 @@ class ModelController extends GetxController {
     final confirmed = await _confirmLargeModel(model.sizeGb);
     if (!confirmed) return;
 
+    clearModelError(model.filename);
     final log = _tryGetLog();
-    log?.info('Starting download: ${model.name} (${model.sizeGb} GB)',
-        source: 'Download');
+    log?.info(
+      'Starting download: ${model.name} (${model.sizeGb.toStringAsFixed(2)} GB)',
+      source: 'Download',
+    );
     try {
       await _manager.downloadModel(model);
+      final state = _manager.getDownloadState(model.filename);
+      if (state != null &&
+          (state.isCancelled || state.phase == DownloadPhase.cancelled)) {
+        log?.info('Download cancelled: ${model.name}', source: 'Download');
+        return;
+      }
       log?.info('Download complete: ${model.name}', source: 'Download');
-      Get.snackbar(
-        'Download Complete',
-        '${model.name} is ready!',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Download Complete', '${model.name} is ready!');
     } catch (e) {
+      // Treat user cancellation cleanly — never show "Download Failed" snackbar.
+      final state = _manager.getDownloadState(model.filename);
+      final errStr = e.toString();
+      final wasCancelled = (state?.isCancelled ?? false) ||
+          state?.phase == DownloadPhase.cancelled ||
+          errStr.contains('CANCELLED') ||
+          errStr.toLowerCase().contains('cancelled by user');
+      if (wasCancelled) {
+        log?.info('Download cancelled: ${model.name}', source: 'Download');
+        return;
+      }
+
+      final curated = formatErrorMessage(e);
+      modelErrors[model.filename] = curated;
       log?.error('Download failed: ${model.name} — $e', source: 'Download');
-      Get.snackbar(
-        'Download Failed',
-        'Could not complete download. Check network and retry.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Download Failed', curated, duration: const Duration(seconds: 6));
     }
   }
 
@@ -134,52 +253,79 @@ class ModelController extends GetxController {
   }
 
   Future<void> deleteModel(String filename) async {
-    await _manager.deleteModel(filename);
-    inspections.remove(filename);
-    if (selectedModelFilename.value == filename) {
+    if (_llm.isLoadingModel.value && _llm.loadingModelFilename.value == filename) {
+      _llm.cancelLoading();
+    }
+    if (_llm.loadedModelFilename == filename) {
       await _llm.unloadModel();
       selectedModelFilename.value = null;
+    } else if (selectedModelFilename.value == filename) {
+      selectedModelFilename.value = null;
     }
+    await _manager.deleteModel(filename);
+    inspections.remove(filename);
+    _inspectionFingerprints.remove(filename);
+    modelErrors.remove(filename);
   }
 
   Future<void> deleteCustomModel(AiModelInfo model) async {
-    await _manager.deleteModel(model.filename);
-    inspections.remove(model.filename);
-    _manager.removeCustomModel(model.id);
-    if (selectedModelFilename.value == model.filename) {
+    if (_llm.isLoadingModel.value &&
+        _llm.loadingModelFilename.value == model.filename) {
+      _llm.cancelLoading();
+    }
+    if (_llm.loadedModelFilename == model.filename) {
       await _llm.unloadModel();
       selectedModelFilename.value = null;
+    } else if (selectedModelFilename.value == model.filename) {
+      selectedModelFilename.value = null;
     }
+    await _manager.deleteModel(model.filename);
+    inspections.remove(model.filename);
+    _inspectionFingerprints.remove(model.filename);
+    modelErrors.remove(model.filename);
+    _manager.removeCustomModel(model.id);
   }
 
   /// Load a model using a monotonic request token so superseded calls cannot
   /// clobber the state of a newer active load.
+  /// Shows the large-model confirmation dialog BEFORE touching loading state
+  /// or cancelling any currently running load.
   Future<void> loadModel(String filename, {EngineType? engineType}) async {
-    if (isLoadingModel.value) {
+    final path = _manager.getModelPathByFilename(filename);
+    final file = File(path);
+
+    if (await file.exists()) {
+      final sizeGb = (await file.length()) / (1024 * 1024 * 1024);
+      final confirmed = await _confirmLargeModel(sizeGb);
+      if (!confirmed) return;
+    }
+
+    // Only cancel previous active load AFTER the user confirmed.
+    if (_llm.isLoadingModel.value) {
       _llm.cancelLoading();
     }
 
     final reqId = ++_loadRequestSeq;
     _activeLoadRequestId = reqId;
-    loadingModelFilename.value = filename;
-    isLoadingModel.value = true;
-    loadingStatusMsg.value = 'Preparing...';
-    loadingProgress.value = 0.0;
-    loadError.value = '';
+    clearModelError(filename);
+    stallDismissed.value = false;
 
     try {
-      final path = _manager.getModelPathByFilename(filename);
-      final file = File(path);
-
-      if (await file.exists()) {
-        final sizeGb = (await file.length()) / (1024 * 1024 * 1024);
-        final confirmed = await _confirmLargeModel(sizeGb);
-        if (reqId != _activeLoadRequestId) return;
-        if (!confirmed) return;
+      // Reuse cached inspection only if file size/mtime match.
+      ModelInspectionResult? cached;
+      final fp = await _fileFingerprint(path);
+      if (fp != null &&
+          _inspectionFingerprints[filename] == fp &&
+          inspections.containsKey(filename)) {
+        cached = inspections[filename];
       }
 
       if (reqId != _activeLoadRequestId) return;
-      await _llm.loadModel(path, engineType: engineType);
+      await _llm.loadModel(
+        path,
+        engineType: engineType,
+        cachedInspection: cached,
+      );
 
       if (reqId != _activeLoadRequestId || !_llm.isLoaded.value) return;
 
@@ -187,41 +333,49 @@ class ModelController extends GetxController {
       _storage.lastModelId = filename;
       if (_llm.lastInspection.value != null) {
         inspections[filename] = _llm.lastInspection.value!;
+        if (fp != null) {
+          _inspectionFingerprints[filename] = fp;
+        }
       }
     } catch (e) {
       if (reqId != _activeLoadRequestId) return;
-      loadError.value = e.toString();
+      final errStr = e.toString();
+      if (_llm.loadingStage.value == LoadStage.cancelled ||
+          errStr.contains('CANCELLED')) {
+        return;
+      }
+      final curated = _llm.loadingError.value.isNotEmpty
+          ? formatErrorMessage(_llm.loadingError.value)
+          : formatErrorMessage(e);
+      loadError.value = curated;
+      modelErrors[filename] = curated;
       _tryGetLog()?.error('Load failed: $filename — $e', source: 'Model');
-      Get.snackbar(
+      _safeSnackbar(
         'Load Failed',
-        'Unable to load model. Check logs for details.',
-        snackPosition: SnackPosition.BOTTOM,
+        curated,
+        duration: const Duration(seconds: 6),
       );
     } finally {
       if (_activeLoadRequestId == reqId) {
         _activeLoadRequestId = null;
-        isLoadingModel.value = false;
-        loadingStatusMsg.value = '';
-        loadingProgress.value = 0.0;
-        loadingModelFilename.value = null;
       }
     }
   }
 
+  /// Request cancellation of the active load without desyncing UI from [LlmService].
   void cancelLoadModel() {
     _activeLoadRequestId = null;
     _llm.cancelLoading();
-    isLoadingModel.value = false;
-    loadingStatusMsg.value = '';
-    loadingProgress.value = 0.0;
-    loadingModelFilename.value = null;
   }
 
   void cancelImport() {
+    _importCancelled = true;
+    _stopCachingPulse();
     isImportingModel.value = false;
-    loadingStatusMsg.value = '';
-    loadingProgress.value = 0.0;
-    loadingModelFilename.value = null;
+    importStatusMsg.value = '';
+    importProgress.value = 0.0;
+    importFilename.value = null;
+    importSizeGb.value = 0.0;
   }
 
   Future<void> unloadCurrentModel() async {
@@ -236,18 +390,10 @@ class ModelController extends GetxController {
   Future<void> clearCache() async {
     try {
       await FilePicker.platform.clearTemporaryFiles();
-      Get.snackbar(
-        'Cache Cleared',
-        'Temporary files have been removed.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Cache Cleared', 'Temporary files have been removed.');
     } catch (e) {
       _tryGetLog()?.error('Clear cache failed: $e', source: 'Model');
-      Get.snackbar(
-        'Clear Failed',
-        'Could not clear temporary cache.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Clear Failed', formatErrorMessage(e));
     }
   }
 
@@ -264,10 +410,14 @@ class ModelController extends GetxController {
   void _startCachingPulse() {
     _stopCachingPulse();
     _pulseIndex = 0;
-    loadingStatusMsg.value = _pulseMessages[0];
+    importStatusMsg.value = _pulseMessages[0];
     _pulseTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (_importCancelled) {
+        _stopCachingPulse();
+        return;
+      }
       _pulseIndex = (_pulseIndex + 1) % _pulseMessages.length;
-      loadingStatusMsg.value = _pulseMessages[_pulseIndex];
+      importStatusMsg.value = _pulseMessages[_pulseIndex];
     });
   }
 
@@ -295,9 +445,12 @@ class ModelController extends GetxController {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.orange,
+              foregroundColor: AppColors.onOrange,
+            ),
             onPressed: () => Get.back(result: true),
-            child: const Text('Proceed', style: TextStyle(color: Colors.white)),
+            child: const Text('Proceed'),
           ),
         ],
       ),
@@ -306,103 +459,106 @@ class ModelController extends GetxController {
   }
 
   Future<void> importModelFromFile() async {
+    if (isImportingModel.value) {
+      _safeSnackbar('Import In Progress', 'Wait for the current import to finish.');
+      return;
+    }
+    _importCancelled = false;
+
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
         onFileLoading: (FilePickerStatus status) {
-          if (status == FilePickerStatus.picking) {
-            loadingModelFilename.value = 'Selected File';
+          if (status == FilePickerStatus.picking && !_importCancelled) {
+            importFilename.value = 'Selected File';
+            importSizeGb.value = 0.0;
             isImportingModel.value = true;
-            loadingProgress.value = 0.0;
+            importProgress.value = 0.0;
             _startCachingPulse();
           }
         },
       );
 
-      if (result != null && result.files.isNotEmpty) {
-        _stopCachingPulse();
-        final file = result.files.single;
-        final name = file.name;
+      _stopCachingPulse();
+      if (_importCancelled || result == null || result.files.isEmpty) {
+        return;
+      }
 
-        if (!name.toLowerCase().endsWith('.gguf')) {
-          Get.snackbar(
-            'Invalid File',
-            'Please select a .gguf model file.',
-            snackPosition: SnackPosition.BOTTOM,
-          );
-          return;
-        }
+      final file = result.files.single;
+      final rawName = file.name;
 
-        final path = file.path;
-        final stream = file.readStream;
-        if (path == null && stream == null) {
-          Get.snackbar(
-            'Import Error',
-            'Selected file could not be read.',
-            snackPosition: SnackPosition.BOTTOM,
-          );
-          return;
-        }
+      if (!rawName.toLowerCase().endsWith('.gguf')) {
+        _safeSnackbar('Invalid File', 'Please select a .gguf model file.');
+        return;
+      }
 
-        final sizeGb = file.size / (1024 * 1024 * 1024);
-        final confirmed = await _confirmLargeModel(sizeGb);
-        if (!confirmed) return;
+      final safeName = _manager.sanitizeFilename(rawName);
+      final path = file.path;
+      final stream = file.readStream;
+      if (path == null && stream == null) {
+        _safeSnackbar('Import Error', 'Selected file could not be read.');
+        return;
+      }
 
-        loadingModelFilename.value = name;
-        isImportingModel.value = true;
-        loadingStatusMsg.value = 'Moving to models folder...';
-        loadingProgress.value = 0.0;
+      final sizeGb = file.size / (1024 * 1024 * 1024);
+      final confirmed = await _confirmLargeModel(sizeGb);
+      if (!confirmed || _importCancelled) return;
 
-        if (path != null) {
-          await _manager.moveModel(path, name);
-        } else if (stream != null) {
-          await _manager.importModelFromStream(
-            filename: name,
-            stream: stream,
-            totalBytes: file.size,
-            onProgress: (p) => loadingProgress.value = p,
-            checkCancelled: () => !isImportingModel.value,
-          );
-        }
+      importFilename.value = safeName;
+      importSizeGb.value = sizeGb;
+      isImportingModel.value = true;
+      importStatusMsg.value = 'Moving to models folder...';
+      importProgress.value = 0.0;
 
-        if (!isImportingModel.value) return;
-
-        final exists = _manager.catalog.any((m) => m.filename == name);
-        if (!exists) {
-          _manager.addCustomModel(
-            AiModelInfo(
-              id: _generateCustomId(),
-              name: name.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), ''),
-              filename: name,
-              url: 'local',
-              sizeGb: sizeGb,
-              minRamGb: 0,
-              label: 'CUSTOM',
-              badge: 'LOCAL',
-              systemPrompt: 'You are a helpful AI assistant.',
-            ),
-          );
-        }
-
-        Get.snackbar(
-          'Import Complete',
-          'Model imported successfully!',
-          snackPosition: SnackPosition.BOTTOM,
+      bool importedOk = false;
+      if (path != null) {
+        importedOk = await _manager.moveModel(
+          path,
+          safeName,
+          onProgress: (p) => importProgress.value = p,
+          checkCancelled: () => _importCancelled || !isImportingModel.value,
+        );
+      } else if (stream != null) {
+        importedOk = await _manager.importModelFromStream(
+          filename: safeName,
+          stream: stream,
+          totalBytes: file.size,
+          onProgress: (p) => importProgress.value = p,
+          checkCancelled: () => _importCancelled || !isImportingModel.value,
         );
       }
+
+      if (!importedOk || _importCancelled || !isImportingModel.value) return;
+
+      final exists = _manager.catalog.any((m) => m.filename == safeName);
+      if (!exists) {
+        _manager.addCustomModel(
+          AiModelInfo(
+            id: _generateCustomId(),
+            name: safeName.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), ''),
+            filename: safeName,
+            url: 'local',
+            sizeGb: double.parse(sizeGb.toStringAsFixed(2)),
+            minRamGb: 0,
+            label: 'CUSTOM',
+            badge: 'LOCAL',
+            systemPrompt: 'You are a helpful AI assistant.',
+          ),
+        );
+      }
+
+      _safeSnackbar('Import Complete', '$safeName imported successfully!');
     } catch (e) {
+      if (_importCancelled) return;
       _tryGetLog()?.error('Import failed: $e', source: 'Model');
-      Get.snackbar(
-        'Import Error',
-        'Could not import selected model.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Import Error', formatErrorMessage(e));
     } finally {
       _stopCachingPulse();
       isImportingModel.value = false;
-      loadingStatusMsg.value = '';
-      loadingProgress.value = 0.0;
-      loadingModelFilename.value = null;
+      importStatusMsg.value = '';
+      importProgress.value = 0.0;
+      importFilename.value = null;
+      importSizeGb.value = 0.0;
       try {
         await FilePicker.platform.clearTemporaryFiles();
       } catch (_) {}
@@ -410,56 +566,66 @@ class ModelController extends GetxController {
   }
 
   Future<void> importFromDirectory() async {
+    if (isImportingModel.value) {
+      _safeSnackbar('Import In Progress', 'Wait for the current import to finish.');
+      return;
+    }
+    _importCancelled = false;
+
     try {
       final dirPath = await FilePicker.platform.getDirectoryPath();
-      if (dirPath == null) return;
+      if (dirPath == null || _importCancelled) return;
 
       final dir = Directory(dirPath);
-      final entries = await dir.list(recursive: true).toList();
-      final ggufFiles = entries
-          .whereType<File>()
-          .where((f) => f.path.toLowerCase().endsWith('.gguf'))
-          .toList();
+      final ggufFiles = <File>[];
+      try {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.gguf')) {
+            ggufFiles.add(entity);
+          }
+        }
+      } catch (e) {
+        _tryGetLog()?.warn('Partial directory scan error: $e', source: 'Model');
+      }
 
       if (ggufFiles.isEmpty) {
-        Get.snackbar(
-          'No Models Found',
-          'No .gguf files found in that directory.',
-          snackPosition: SnackPosition.BOTTOM,
-        );
+        _safeSnackbar('No Models Found', 'No .gguf files found in that directory.');
         return;
       }
 
       int imported = 0;
       for (int i = 0; i < ggufFiles.length; i++) {
+        if (_importCancelled) return;
         final file = ggufFiles[i];
         final sizeGb = (await file.length()) / (1024 * 1024 * 1024);
         final confirmed = await _confirmLargeModel(sizeGb);
-        if (!confirmed) continue;
+        if (!confirmed || _importCancelled) continue;
 
-        final fileName = file.uri.pathSegments.last;
-        loadingModelFilename.value = fileName;
+        final rawName = file.uri.pathSegments.last;
+        final safeName = _manager.sanitizeFilename(rawName);
+        importFilename.value = safeName;
+        importSizeGb.value = sizeGb;
         isImportingModel.value = true;
-        loadingStatusMsg.value = 'Importing ${i + 1} of ${ggufFiles.length}...';
-        loadingProgress.value = 0.0;
+        importStatusMsg.value = 'Importing ${i + 1} of ${ggufFiles.length}...';
+        importProgress.value = 0.0;
 
-        await _manager.importModel(
+        final ok = await _manager.importModel(
           file.path,
-          onProgress: (p) => loadingProgress.value = p,
-          checkCancelled: () => !isImportingModel.value,
+          onProgress: (p) => importProgress.value = p,
+          checkCancelled: () => _importCancelled || !isImportingModel.value,
         );
 
-        if (!isImportingModel.value) return;
+        if (!ok || _importCancelled || !isImportingModel.value) return;
 
-        final exists = _manager.catalog.any((m) => m.filename == fileName);
+        final exists = _manager.catalog.any((m) => m.filename == safeName);
         if (!exists) {
           _manager.addCustomModel(
             AiModelInfo(
               id: _generateCustomId(i),
-              name: fileName.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), ''),
-              filename: fileName,
+              name: safeName.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), ''),
+              filename: safeName,
               url: 'local',
-              sizeGb: sizeGb,
+              sizeGb: double.parse(sizeGb.toStringAsFixed(2)),
               minRamGb: 0,
               label: 'CUSTOM',
               badge: 'LOCAL',
@@ -470,23 +636,18 @@ class ModelController extends GetxController {
         imported++;
       }
 
-      Get.snackbar(
-        'Import Complete',
-        '$imported model(s) imported!',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Import Complete', '$imported model(s) imported!');
     } catch (e) {
+      if (_importCancelled) return;
       _tryGetLog()?.error('Directory import failed: $e', source: 'Model');
-      Get.snackbar(
-        'Import Error',
-        'Could not import models from directory.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _safeSnackbar('Import Error', formatErrorMessage(e));
     } finally {
+      _stopCachingPulse();
       isImportingModel.value = false;
-      loadingStatusMsg.value = '';
-      loadingProgress.value = 0.0;
-      loadingModelFilename.value = null;
+      importStatusMsg.value = '';
+      importProgress.value = 0.0;
+      importFilename.value = null;
+      importSizeGb.value = 0.0;
     }
   }
 
@@ -506,7 +667,7 @@ class ModelController extends GetxController {
     required String url,
   }) async {
     final uri = Uri.tryParse(url.trim());
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+    if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty) {
       throw const FormatException('Custom model URL must use https://');
     }
 
@@ -516,6 +677,10 @@ class ModelController extends GetxController {
           '${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}.gguf';
     }
     filename = _manager.sanitizeFilename(filename);
+
+    if (_manager.catalog.any((m) => m.filename.toLowerCase() == filename.toLowerCase())) {
+      throw FormatException('A model named "$filename" is already in your library.');
+    }
 
     double sizeGb = 0;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
@@ -530,13 +695,13 @@ class ModelController extends GetxController {
           (contentLength / (1024 * 1024 * 1024)).toStringAsFixed(2),
         );
       }
-    } catch (_) {
-      // HEAD failed — size stays 0 (unknown)
+    } catch (e) {
+      _tryGetLog()?.warn('HEAD probe failed for custom URL: $e', source: 'Model');
     } finally {
       client.close(force: true);
     }
 
-    int minRam = 4;
+    int minRam = 0;
     if (sizeGb > 0) {
       minRam = ((sizeGb * 1.2) / 2).ceil() * 2;
       if (minRam < 4) minRam = 4;
@@ -556,12 +721,8 @@ class ModelController extends GetxController {
       ),
     );
 
-    final sizeStr = sizeGb > 0 ? ' ($sizeGb GB)' : '';
-    Get.snackbar(
-      'Model Added',
-      '$name$sizeStr added to your library!',
-      snackPosition: SnackPosition.BOTTOM,
-    );
+    final sizeStr = sizeGb > 0 ? ' (${sizeGb.toStringAsFixed(2)} GB)' : '';
+    _safeSnackbar('Model Added', '$name$sizeStr added to your library!');
   }
 
   @override

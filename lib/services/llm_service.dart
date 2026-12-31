@@ -32,17 +32,28 @@ class LlmService extends GetxService {
   final lastFinishReason = ''.obs;
 
   // ── Loading progress tracking ──────────────────────────────
+  static const int stallWarningThresholdSeconds = 60;
   final isLoadingModel = false.obs;
-  final loadingProgress = 0.0.obs; // 0.0 to 1.0
+  final loadingProgress = 0.0.obs; // 0.0 when indeterminate, 1.0 when ready
   final loadingStatusMsg = ''.obs;
-  bool _loadingCancelled = false;
+  final loadingModelFilename = ''.obs;
+  final Rx<LoadStage> loadingStage = LoadStage.idle.obs;
+  final RxInt loadingElapsedSeconds = 0.obs;
+  final RxBool isLoadingIndeterminate = true.obs;
+  final RxString loadingError = ''.obs;
+  final RxBool usedCpuFallback = false.obs;
+  final RxBool isLoadingStalled = false.obs;
+  int _loadSeq = 0;
+  int _cancelledUpToSeq = 0;
   Future<void>? _activeLoadOp;
 
   // ── Generation race / teardown protection ──────────────────
   int _generationSeq = 0;
-  int? _activeGenerationId;
+  String? _activeGenerationId;
   Completer<void>? _activeGenDone;
   bool _stopRequested = false;
+
+  String? get activeGenerationId => _activeGenerationId;
 
   // ── Engine profile & telemetry ─────────────────────────────
   final activeEngineType = EngineType.standard.obs;
@@ -143,23 +154,43 @@ class LlmService extends GetxService {
     return stats;
   }
 
-  /// Cancel an in-progress model load.
+  /// Cancel an in-progress or queued model load without bumping [_loadSeq],
+  /// so the latest cancelled load still resets loading observables cleanly.
   void cancelLoading() {
-    _loadingCancelled = true;
+    _cancelledUpToSeq = _loadSeq;
   }
 
   /// Load a GGUF model from [path] using the selected [engineType] (or stored preference).
   /// Calls are serialized so concurrent loads cannot corrupt native state.
-  Future<void> loadModel(String path, {EngineType? engineType}) async {
+  Future<void> loadModel(
+    String path, {
+    EngineType? engineType,
+    ModelInspectionResult? cachedInspection,
+  }) async {
+    final requestSeq = ++_loadSeq;
+
     final previous = _activeLoadOp;
     if (previous != null) {
-      _loadingCancelled = true;
       try {
         await previous;
       } catch (_) {}
     }
 
-    final op = _loadModelInternal(path, engineType: engineType);
+    // If cancelLoading() or a newer loadModel() arrived while waiting on
+    // previous, abort cleanly without starting this load.
+    if (_isLoadAborted(requestSeq)) {
+      if (_loadSeq == requestSeq) {
+        _resetLoadingState(stage: LoadStage.cancelled, onlyIfSeq: requestSeq);
+      }
+      return;
+    }
+
+    final op = _loadModelInternal(
+      path,
+      requestSeq: requestSeq,
+      engineType: engineType,
+      cachedInspection: cachedInspection,
+    );
     _activeLoadOp = op;
     try {
       await op;
@@ -170,9 +201,32 @@ class LlmService extends GetxService {
     }
   }
 
+  bool _isLoadAborted(int requestSeq) =>
+      requestSeq <= _cancelledUpToSeq || _loadSeq != requestSeq;
+
+  void _setStage(int requestSeq, LoadStage stage, String message) {
+    if (_loadSeq != requestSeq) return;
+    loadingStatusMsg.value = message;
+    if (stage == LoadStage.fallingBackToCpu) {
+      usedCpuFallback.value = true;
+    }
+    if (stage == LoadStage.ready) {
+      isLoadingIndeterminate.value = false;
+      loadingProgress.value = 1.0;
+    } else {
+      isLoadingIndeterminate.value = true;
+      loadingProgress.value = 0.0;
+    }
+    // Emit loadingStage last so synchronous ever<LoadStage> listeners see
+    // consistent progress/indeterminate/fallback/status values.
+    loadingStage.value = stage;
+  }
+
   Future<void> _loadModelInternal(
     String path, {
+    required int requestSeq,
     EngineType? engineType,
+    ModelInspectionResult? cachedInspection,
   }) async {
     final log = _tryGetLog();
     final storage = _tryGetStorage();
@@ -181,10 +235,16 @@ class LlmService extends GetxService {
     final file = File(path);
     if (!await file.exists()) {
       log?.error('Model file not found: $path', source: 'LLM');
+      _resetLoadingState(
+        stage: LoadStage.failed,
+        error: 'Model file not found.',
+        onlyIfSeq: requestSeq,
+      );
       throw Exception('Model file not found.');
     }
 
     final filename = p.basename(path);
+    final modelDisplayName = p.basenameWithoutExtension(path);
     final selectedEngineType =
         engineType ?? storage?.engineType ?? activeEngineType.value;
 
@@ -193,37 +253,84 @@ class LlmService extends GetxService {
       source: 'LLM',
     );
 
-    _loadingCancelled = false;
     isLoadingModel.value = true;
+    loadingModelFilename.value = filename;
+    loadingError.value = '';
+    usedCpuFallback.value = false;
+    isLoadingStalled.value = false;
+    loadingElapsedSeconds.value = 0;
+    isLoadingIndeterminate.value = true;
     loadingProgress.value = 0.0;
-    loadingStatusMsg.value = 'Inspecting model header...';
+    _setStage(requestSeq, LoadStage.inspecting, 'Inspecting model header...');
 
-    // Stop active generation and tear down previous engine first.
-    await stopGeneration();
-    if (_activeEngine != null || isLoaded.value) {
-      loadingStatusMsg.value = 'Unloading previous model...';
-      loadingProgress.value = 0.05;
-      await _fullTeardown();
-      await Future.delayed(const Duration(milliseconds: 150));
-      if (_loadingCancelled) {
-        _resetLoadingState();
+    final elapsedStopwatch = Stopwatch()..start();
+    final elapsedTicker = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_isLoadAborted(requestSeq)) {
+        timer.cancel();
         return;
       }
-    }
+      final secs = elapsedStopwatch.elapsed.inSeconds;
+      loadingElapsedSeconds.value = secs;
+      if (secs >= stallWarningThresholdSeconds && !isLoadingStalled.value) {
+        isLoadingStalled.value = true;
+      }
+    });
 
-    // Hold wake lock throughout model loading on mobile.
+    // Keep wake lock active while loading, with truthful "Loading ..." copy.
     await wakelockService?.enableForInference(
-      modelName: p.basenameWithoutExtension(path),
+      modelName: modelDisplayName,
       holder: _wakelockHolder,
+      isLoading: true,
     );
 
-    Timer? progressTimer;
     try {
-      // Pre-load GGUF header inspection (fast sequential metadata read).
-      final inspection = await inspectModel(
-        path,
-        engineType: selectedEngineType,
-      );
+      // Stop active generation and tear down previous engine first.
+      final stopped = await stopGeneration();
+      if (!stopped) {
+        log?.warn(
+          'Previous generation did not finish cleanly before model load; proceeding with bounded teardown.',
+          source: 'LLM',
+        );
+      }
+      if (_isLoadAborted(requestSeq)) {
+        await _handleLoadCancelled(requestSeq, wakelockService);
+        return;
+      }
+
+      if (_activeEngine != null || isLoaded.value) {
+        _setStage(
+          requestSeq,
+          LoadStage.unloadingPrevious,
+          'Unloading previous model...',
+        );
+        await _fullTeardown();
+        await Future.delayed(const Duration(milliseconds: 150));
+        if (_isLoadAborted(requestSeq)) {
+          await _handleLoadCancelled(requestSeq, wakelockService);
+          return;
+        }
+      }
+
+      // Reuse cached inspection if valid and file size still matches.
+      ModelInspectionResult? inspection;
+      if (cachedInspection != null &&
+          cachedInspection.path == path &&
+          cachedInspection.isValidGguf) {
+        final actualLen = await file.length();
+        if (actualLen == cachedInspection.fileSizeBytes) {
+          inspection = cachedInspection;
+          log?.info('Reusing cached GGUF inspection for $filename', source: 'LLM');
+        }
+      }
+
+      if (inspection == null) {
+        _setStage(requestSeq, LoadStage.inspecting, 'Inspecting model header...');
+        inspection = await inspectModel(
+          path,
+          engineType: selectedEngineType,
+        );
+      }
+
       lastInspection.value = inspection;
       if (!inspection.isValidGguf) {
         throw Exception(
@@ -233,13 +340,14 @@ class LlmService extends GetxService {
         );
       }
 
-      if (_loadingCancelled) {
-        _resetLoadingState();
+      if (_isLoadAborted(requestSeq)) {
+        await _handleLoadCancelled(requestSeq, wakelockService);
         return;
       }
 
       final config = _buildLoadConfig(selectedEngineType, storage);
       final engine = _createEngine(selectedEngineType);
+      _setStage(requestSeq, LoadStage.allocating, 'Initializing runtime...');
       await engine.initialize();
       _activeEngine = engine;
       activeEngineType.value = selectedEngineType;
@@ -247,23 +355,10 @@ class LlmService extends GetxService {
 
       final sizeGb = (inspection.fileSizeBytes / (1024 * 1024 * 1024))
           .toStringAsFixed(1);
-      loadingStatusMsg.value = selectedEngineType == EngineType.edge
+      final loadMsg = selectedEngineType == EngineType.edge
           ? 'Edge Engine: loading $sizeGb GB (ctx=${config.contextSize}, ub=${config.microBatchSize})...'
-          : 'Loading $sizeGb GB into memory...';
-      loadingProgress.value = 0.1;
-
-      // Synthetic visual animation while native loadModel blocks.
-      // Explicitly not reported as exact llama.cpp percentage.
-      progressTimer = Timer.periodic(const Duration(milliseconds: 300), (timer) {
-        if (_loadingCancelled) {
-          timer.cancel();
-          return;
-        }
-        final current = loadingProgress.value;
-        if (current < 0.92) {
-          loadingProgress.value = current + (0.92 - current) * 0.04;
-        }
-      });
+          : 'Loading $sizeGb GB (${config.preferredBackend.name.toUpperCase()})...';
+      _setStage(requestSeq, LoadStage.loadingWeights, loadMsg);
 
       log?.info(
         'Engine=${selectedEngineType.storageValue}, backend=${config.preferredBackend.name}, '
@@ -273,27 +368,35 @@ class LlmService extends GetxService {
         source: 'LLM',
       );
 
-      final stats = await engine.loadModel(path, config);
-      progressTimer.cancel();
+      final stats = await engine.loadModel(
+        path,
+        config,
+        onStageChanged: (stage, message) => _setStage(requestSeq, stage, message),
+        isCancelled: () => _isLoadAborted(requestSeq),
+      );
 
-      if (_loadingCancelled) {
-        await _fullTeardown();
-        _resetLoadingState();
+      if (_isLoadAborted(requestSeq)) {
+        await _handleLoadCancelled(requestSeq, wakelockService);
         return;
       }
 
       runtimeStats.value = stats;
       if (stats.usedCpuFallback) {
+        usedCpuFallback.value = true;
         log?.warn(
           'GPU backend failed; automatically fell back to CPU.',
           source: 'LLM',
         );
       }
 
-      loadingProgress.value = 1.0;
-      loadingStatusMsg.value = 'Ready!';
       isLoaded.value = true;
       loadedModelPath.value = path;
+      _setStage(requestSeq, LoadStage.ready, 'Ready!');
+      await wakelockService?.enableForInference(
+        modelName: modelDisplayName,
+        holder: _wakelockHolder,
+        isLoading: false,
+      );
       log?.info(
         'Model loaded: $filename in ${stats.loadMs.toStringAsFixed(0)} ms '
         '(backend=${stats.backendName}, gpuLayers=${stats.resolvedGpuLayers})',
@@ -301,28 +404,60 @@ class LlmService extends GetxService {
       );
 
       await Future.delayed(const Duration(milliseconds: 200));
+      if (_isLoadAborted(requestSeq)) {
+        await _handleLoadCancelled(requestSeq, wakelockService);
+        return;
+      }
+
+      if (_loadSeq == requestSeq) {
+        isLoadingModel.value = false;
+        loadingModelFilename.value = '';
+        loadingStatusMsg.value = '';
+        isLoadingStalled.value = false;
+      }
+    } on ModelLoadCancelledException {
+      await _handleLoadCancelled(requestSeq, wakelockService);
     } catch (e) {
-      progressTimer?.cancel();
-      isLoaded.value = false;
-      loadedModelPath.value = '';
+      if (_isLoadAborted(requestSeq)) {
+        await _handleLoadCancelled(requestSeq, wakelockService);
+        return;
+      }
+
       await _fullTeardown();
       await wakelockService?.disable(holder: _wakelockHolder);
       log?.error('Model load failed: $e', source: 'LLM');
 
+      var message = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       if (Platform.isAndroid) {
         final errStr = e.toString().toLowerCase();
         if (errStr.contains('memory') || errStr.contains('alloc')) {
-          throw Exception(
-            'Not enough RAM to load this model. '
-            'Try a smaller model or enable Edge Engine (Experimental) in Settings.',
-          );
+          message = 'Not enough RAM to load this model. '
+              'Try a smaller model or enable Edge Engine (Experimental) in Settings.';
         }
       }
-      rethrow;
+
+      _resetLoadingState(
+        stage: LoadStage.failed,
+        error: message,
+        onlyIfSeq: requestSeq,
+      );
+      throw Exception(message);
     } finally {
-      progressTimer?.cancel();
-      _resetLoadingState();
+      elapsedTicker.cancel();
+      elapsedStopwatch.stop();
     }
+  }
+
+  Future<void> _handleLoadCancelled(
+    int requestSeq,
+    WakelockService? wakelockService,
+  ) async {
+    await _fullTeardown();
+    await wakelockService?.disable(holder: _wakelockHolder);
+    _resetLoadingState(
+      stage: LoadStage.cancelled,
+      onlyIfSeq: requestSeq,
+    );
   }
 
   EngineLoadConfig _buildLoadConfig(
@@ -366,11 +501,21 @@ class LlmService extends GetxService {
     );
   }
 
-  void _resetLoadingState() {
+  void _resetLoadingState({
+    LoadStage stage = LoadStage.idle,
+    String error = '',
+    int? onlyIfSeq,
+  }) {
+    if (onlyIfSeq != null && _loadSeq != onlyIfSeq) return;
     isLoadingModel.value = false;
-    loadingProgress.value = 0.0;
-    loadingStatusMsg.value = '';
-    _loadingCancelled = false;
+    loadingProgress.value = stage == LoadStage.ready ? 1.0 : 0.0;
+    isLoadingIndeterminate.value = stage != LoadStage.ready;
+    loadingStatusMsg.value = stage == LoadStage.ready ? 'Ready!' : '';
+    loadingModelFilename.value = '';
+    loadingError.value = error;
+    loadingElapsedSeconds.value = 0;
+    isLoadingStalled.value = false;
+    loadingStage.value = stage;
   }
 
   /// Tokens/patterns the model may emit that should be stripped from output.
@@ -513,7 +658,7 @@ class LlmService extends GetxService {
       throw StateError('Another generation is already in progress.');
     }
 
-    final genId = ++_generationSeq;
+    final genId = 'gen_${++_generationSeq}';
     _activeGenerationId = genId;
     _stopRequested = false;
     final doneCompleter = Completer<void>();
@@ -554,14 +699,35 @@ class LlmService extends GetxService {
     } finally {
       stopwatch.stop();
       if (_activeGenerationId == genId) {
+        final fallbackSpeed = tokensPerSecond.value;
         lastGenerationTokens.value = tokenCount;
-        lastGenerationSpeed.value = tokensPerSecond.value;
+        lastGenerationSpeed.value = fallbackSpeed;
         lastFinishReason.value = finishReason;
         if (ttftMs > 0) lastTtftMs.value = ttftMs;
+        final completedGenSeq = _generationSeq;
         _activeGenerationId = null;
         _stopRequested = false;
         isGenerating.value = false;
-        unawaited(refreshRuntimeStats());
+        // Prefer exact native eval metrics over coalesced stream chunk counts.
+        unawaited(
+          refreshRuntimeStats().then((stats) {
+            if (_activeGenerationId != null || _generationSeq != completedGenSeq) {
+              return;
+            }
+            if (stats.nativeEvalTokensPerSecond > 0) {
+              tokensPerSecond.value = stats.nativeEvalTokensPerSecond;
+              lastGenerationSpeed.value = stats.nativeEvalTokensPerSecond;
+            }
+            if (stats.evalTokens > 0) {
+              lastGenerationTokens.value = stats.evalTokens;
+            }
+          }).catchError((Object e) {
+            _tryGetLog()?.warn(
+              'Post-generation stats refresh failed: $e',
+              source: 'LLM',
+            );
+          }),
+        );
       }
       if (!doneCompleter.isCompleted) {
         doneCompleter.complete();
@@ -584,32 +750,70 @@ class LlmService extends GetxService {
 
   /// Stop ongoing generation and await stream teardown so the next generation
   /// cannot race against the dying stream.
-  Future<void> stopGeneration() async {
+  ///
+  /// When [expectedGenerationId] is provided, a late cancel for an older run
+  /// returns `true` immediately without disturbing a newer generation.
+  /// Returns `true` if stopped/completed cleanly, or `false` if waiting for
+  /// stream teardown timed out.
+  Future<bool> stopGeneration({String? expectedGenerationId}) async {
+    final currentGenId = _activeGenerationId;
     final done = _activeGenDone;
-    if (_activeGenerationId == null && done == null) {
+    if (expectedGenerationId != null && currentGenId != expectedGenerationId) {
+      return true;
+    }
+    if (currentGenId == null && done == null) {
       isGenerating.value = false;
-      return;
+      return true;
     }
     _stopRequested = true;
     await _activeEngine?.cancel();
     if (done != null && !done.isCompleted) {
       try {
         await done.future.timeout(const Duration(seconds: 3));
-      } catch (_) {}
+      } on TimeoutException {
+        _tryGetLog()?.warn(
+          'stopGeneration timed out after 3s waiting for $currentGenId teardown.',
+          source: 'LLM',
+        );
+        return false;
+      }
     }
+    if (_activeGenerationId == currentGenId) {
+      _activeGenerationId = null;
+      _stopRequested = false;
+      isGenerating.value = false;
+    }
+    if (identical(_activeGenDone, done)) {
+      _activeGenDone = null;
+    }
+    return true;
   }
 
   /// Full native teardown — dispose engine & backend deterministically.
   Future<void> _fullTeardown() async {
     final engine = _activeEngine;
     _activeEngine = null;
+    final activeGen = _activeGenerationId;
+    final activeDone = _activeGenDone;
     if (engine != null) {
       try {
-        await engine.unloadModel();
-      } catch (_) {}
+        await engine.unloadModel().timeout(const Duration(seconds: 5));
+      } catch (e) {
+        _tryGetLog()?.warn('unloadModel during teardown failed: $e', source: 'LLM');
+      }
       try {
-        await engine.dispose();
-      } catch (_) {}
+        await engine.dispose().timeout(const Duration(seconds: 5));
+      } catch (e) {
+        _tryGetLog()?.warn('dispose during teardown failed: $e', source: 'LLM');
+      }
+    }
+    if (_activeGenerationId == activeGen) {
+      _activeGenerationId = null;
+      _stopRequested = false;
+      isGenerating.value = false;
+    }
+    if (identical(_activeGenDone, activeDone)) {
+      _activeGenDone = null;
     }
     isLoaded.value = false;
     loadedModelPath.value = '';
@@ -617,10 +821,32 @@ class LlmService extends GetxService {
     runtimeStats.value = EngineRuntimeStats(engineType: activeEngineType.value);
   }
 
-  /// Unload the current model and release the LLM wake lock hold.
+  /// Unload the current model, cancelling and awaiting any in-flight load
+  /// (bounded) before tearing down the engine and releasing the wake lock.
   Future<void> unloadModel() async {
-    await stopGeneration();
+    cancelLoading();
+    final unloadSeq = _loadSeq;
+    final pendingLoad = _activeLoadOp;
+    if (pendingLoad != null) {
+      try {
+        await pendingLoad.timeout(const Duration(seconds: 8));
+      } on TimeoutException {
+        _tryGetLog()?.warn(
+          'unloadModel timed out waiting for in-flight load to abort; forcing teardown.',
+          source: 'LLM',
+        );
+      } catch (_) {}
+    }
+
+    final stopped = await stopGeneration();
+    if (!stopped) {
+      _tryGetLog()?.warn(
+        'unloadModel proceeding with bounded teardown after stopGeneration timeout.',
+        source: 'LLM',
+      );
+    }
     await _fullTeardown();
+    _resetLoadingState(stage: LoadStage.idle, onlyIfSeq: unloadSeq);
     await _tryGetWakelock()?.disable(holder: _wakelockHolder);
   }
 

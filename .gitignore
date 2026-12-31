@@ -15,12 +15,22 @@ coverage/
 *.jks
 *.keystore
 *.p12
+*.pem
+*.key
 *.mobileprovision
 key.properties
 android/key.properties
 .env
 .env.*
 *.env.*
+
+# Build artifacts & local models (never commit!)
+*.apk
+*.aab
+*.gguf
+*.gguf.part
+*.part.etag
+*.sha256
 
 # iOS / macOS
 ios/Pods/

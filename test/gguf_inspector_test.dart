@@ -163,4 +163,98 @@ void main() {
     expect(edge.supportsThreadPinning, isFalse);
     expect(edge.supportsKvCacheQuantization, isFalse);
   });
+
+  test('skips 120,000+ tokenizer vocab strings quickly and accurately', () async {
+    const vocabCount = 120000;
+    final bb = BytesBuilder(copy: false);
+    void u32(int v) {
+      final b = ByteData(4)..setUint32(0, v, Endian.little);
+      bb.add(b.buffer.asUint8List());
+    }
+
+    void u64(int v) {
+      final b = ByteData(8)..setUint64(0, v, Endian.little);
+      bb.add(b.buffer.asUint8List());
+    }
+
+    void str(String s) {
+      final bytes = utf8.encode(s);
+      u64(bytes.length);
+      bb.add(bytes);
+    }
+
+    // Header: GGUF v3, 1 tensor, 5 metadata entries
+    u32(GgufInspector.ggufMagic);
+    u32(3);
+    u64(1);
+    u64(5);
+
+    // 1. general.architecture = "llama"
+    str('general.architecture');
+    u32(8);
+    str('llama');
+
+    // 2. tokenizer.ggml.tokens = STRING[120000]
+    str('tokenizer.ggml.tokens');
+    u32(9); // ARRAY
+    u32(8); // STRING element type
+    u64(vocabCount);
+    final tokenBytes = utf8.encode('tok_abcd');
+    final tokenLenBuf = Uint8List(8);
+    ByteData.sublistView(tokenLenBuf).setUint64(0, tokenBytes.length, Endian.little);
+    // Pack 1000 tokens per chunk to keep test setup fast and low-allocation.
+    const chunkTokens = 1000;
+    final chunk = BytesBuilder(copy: false);
+    for (int i = 0; i < chunkTokens; i++) {
+      chunk.add(tokenLenBuf);
+      chunk.add(tokenBytes);
+    }
+    final chunkBytes = chunk.takeBytes();
+    for (int i = 0; i < vocabCount ~/ chunkTokens; i++) {
+      bb.add(chunkBytes);
+    }
+
+    // 3-5. Metadata placed AFTER the huge vocab array to prove accurate skipping.
+    str('general.name');
+    u32(8);
+    str('VocabBench');
+
+    str('general.file_type');
+    u32(4); // UINT32
+    u32(15); // Q4_K_M
+
+    str('llama.block_count');
+    u32(4); // UINT32
+    u32(12);
+
+    // Tensor info header after metadata
+    str('blk.0.attn_q.weight');
+    u32(2);
+    u64(512);
+    u64(512);
+    u32(12);
+    u64(0);
+
+    final file = File('${tempDir.path}/large_vocab.gguf');
+    await file.writeAsBytes(bb.takeBytes(), flush: true);
+
+    final sw = Stopwatch()..start();
+    final res = await GgufInspector.inspect(
+      file.path,
+      engineType: EngineType.standard,
+      contextSize: 1024,
+      deviceRamBytes: 8 * 1024 * 1024 * 1024,
+    );
+    sw.stop();
+
+    expect(res.isValidGguf, isTrue);
+    expect(res.ggufVersion, 3);
+    expect(res.architecture, 'llama');
+    expect(res.modelName, 'VocabBench');
+    expect(res.quantizationLabel, 'Q4_K_M');
+    expect(res.blockCount, 12);
+    expect(res.tensorCount, 1);
+    expect(res.metadataCount, 5);
+    expect(sw.elapsedMilliseconds, lessThan(5000));
+  });
 }
