@@ -272,11 +272,18 @@ class _SplashScreenState extends State<SplashScreen> {
                         ),
                         child: OwnMindThinkingIndicator(
                           label: _status,
-                          style: OwnMindThinkingStyle.matrixSweep,
+                          mode: Get.isRegistered<ThemeController>()
+                              ? Get.find<ThemeController>().indicatorMode.value
+                              : OwnMindIndicatorMode.face,
+                          style: Get.isRegistered<ThemeController>()
+                              ? Get.find<ThemeController>().thinkingStyle.value
+                              : OwnMindThinkingStyle.matrixSweep,
                           mood: isReady
                               ? OwnMindFaceMood.happy
                               : OwnMindFaceMood.loading,
-                          facePack: OwnMindFacePack.capsule,
+                          facePack: Get.isRegistered<ThemeController>()
+                              ? Get.find<ThemeController>().facePack.value
+                              : OwnMindFacePack.capsule,
                           size: 24,
                           color: primaryInk,
                           textStyle: TextStyle(

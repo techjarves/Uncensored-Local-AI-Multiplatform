@@ -302,4 +302,8 @@ class ChatStorageService extends GetxService {
   String get facePack => _readString('face_pack', 'capsule');
 
   set facePack(String value) => _putSetting('face_pack', value);
+
+  String get indicatorMode => _readString('indicator_mode', 'face');
+
+  set indicatorMode(String value) => _putSetting('indicator_mode', value);
 }

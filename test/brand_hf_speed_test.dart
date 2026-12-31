@@ -151,4 +151,55 @@ void main() {
       expect(find.byType(OwnMindFace), findsNWidgets(4)); // 3 standalone + 1 inside indicator
     }
   });
+
+  testWidgets('OwnMindThinkingIndicator and OwnMindStatusIcon render strictly Face OR Orb',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: const Scaffold(
+          body: Column(
+            children: [
+              OwnMindThinkingIndicator(
+                label: 'Face mode',
+                mode: OwnMindIndicatorMode.face,
+              ),
+              OwnMindStatusIcon(
+                mode: OwnMindIndicatorMode.face,
+                animate: false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.byType(OwnMindFace), findsNWidgets(2));
+    expect(find.byType(OwnMindOrbitIcon), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const Scaffold(
+          body: Column(
+            children: [
+              OwnMindThinkingIndicator(
+                label: 'Orb mode',
+                mode: OwnMindIndicatorMode.orb,
+                style: OwnMindThinkingStyle.latitudeOrb,
+              ),
+              OwnMindStatusIcon(
+                mode: OwnMindIndicatorMode.orb,
+                style: OwnMindThinkingStyle.orbitPulse,
+                animate: false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.byType(OwnMindOrbitIcon), findsNWidgets(2));
+    expect(find.byType(OwnMindFace), findsNothing);
+  });
 }

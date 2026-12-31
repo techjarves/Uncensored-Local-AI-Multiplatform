@@ -41,6 +41,13 @@ enum OwnMindThinkingStyle {
   orbitPulse,
 }
 
+/// Controls whether thinking/loading/status indicators show the animated
+/// [OwnMindFace] or the geometric [OwnMindOrbitIcon] — strictly one at a time.
+enum OwnMindIndicatorMode {
+  face,
+  orb,
+}
+
 /// Animated monochrome face widget rendered at 60 fps via [CustomPainter].
 class OwnMindFace extends StatefulWidget {
   const OwnMindFace({
@@ -1268,31 +1275,81 @@ class _OwnMindOrbitPainter extends CustomPainter {
   }
 }
 
-/// Sleek monochrome inline thinking indicator combining an animated
-/// [OwnMindFace] (`showFace: true`), a compact [OwnMindOrbitIcon] reference
-/// motif, and a subtly shimmering status label.
+/// Compact monochrome status visual that displays strictly ONE motif —
+/// either [OwnMindFace] or [OwnMindOrbitIcon] — based on [mode].
+class OwnMindStatusIcon extends StatelessWidget {
+  const OwnMindStatusIcon({
+    super.key,
+    required this.mode,
+    this.style = OwnMindThinkingStyle.matrixSweep,
+    this.mood = OwnMindFaceMood.idle,
+    this.facePack = OwnMindFacePack.capsule,
+    this.size = 20,
+    this.color,
+    this.backgroundColor,
+    this.borderColor,
+    this.animate = true,
+  });
+
+  final OwnMindIndicatorMode mode;
+  final OwnMindThinkingStyle style;
+  final OwnMindFaceMood mood;
+  final OwnMindFacePack facePack;
+  final double size;
+  final Color? color;
+  final Color? backgroundColor;
+  final Color? borderColor;
+  final bool animate;
+
+  @override
+  Widget build(BuildContext context) {
+    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final shouldAnimate = animate && !reducedMotion;
+    if (mode == OwnMindIndicatorMode.orb) {
+      return OwnMindOrbitIcon(
+        style: style,
+        size: size,
+        color: color,
+        animate: shouldAnimate,
+      );
+    }
+    return OwnMindFace(
+      size: size,
+      mood: mood,
+      pack: facePack,
+      color: color,
+      backgroundColor: backgroundColor,
+      borderColor: borderColor,
+      animate: shouldAnimate,
+    );
+  }
+}
+
+/// Sleek monochrome inline thinking indicator displaying strictly ONE visual
+/// motif — either [OwnMindFace] or [OwnMindOrbitIcon] depending on [mode] —
+/// paired with a subtly shimmering status label.
 class OwnMindThinkingIndicator extends StatefulWidget {
   const OwnMindThinkingIndicator({
     super.key,
     required this.label,
+    this.mode = OwnMindIndicatorMode.face,
     this.style = OwnMindThinkingStyle.matrixSweep,
     this.mood = OwnMindFaceMood.thinking,
     this.facePack = OwnMindFacePack.capsule,
     this.size = 28,
     this.textStyle,
     this.color,
-    this.showFace = true,
     this.subtitle,
   });
 
   final String label;
+  final OwnMindIndicatorMode mode;
   final OwnMindThinkingStyle style;
   final OwnMindFaceMood mood;
   final OwnMindFacePack facePack;
   final double size;
   final TextStyle? textStyle;
   final Color? color;
-  final bool showFace;
   final String? subtitle;
 
   @override
@@ -1322,6 +1379,7 @@ class _OwnMindThinkingIndicatorState extends State<OwnMindThinkingIndicator>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final ink = widget.color ??
         (isDark ? const Color(0xFFF5F4F0) : const Color(0xFF0A0A0A));
     final muted = isDark
@@ -1336,62 +1394,68 @@ class _OwnMindThinkingIndicatorState extends State<OwnMindThinkingIndicator>
           color: ink,
         );
 
+    final labelWidget = Text(
+      widget.label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: baseTextStyle,
+    );
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (widget.showFace) ...[
+        if (widget.mode == OwnMindIndicatorMode.orb)
+          OwnMindOrbitIcon(
+            style: widget.style,
+            size: widget.size * 0.92,
+            color: ink,
+            animate: !reducedMotion,
+          )
+        else
           OwnMindFace(
-            size: widget.size * 0.88,
+            size: widget.size * 0.90,
             mood: widget.mood,
             pack: widget.facePack,
             color: ink,
+            animate: !reducedMotion,
           ),
-          const SizedBox(width: 8),
-        ],
-        OwnMindOrbitIcon(
-          style: widget.style,
-          size: widget.size * 0.86,
-          color: ink,
-        ),
         const SizedBox(width: 10),
         Flexible(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AnimatedBuilder(
-                animation: _shimmerController,
-                builder: (context, child) {
-                  final pos = _shimmerController.value * 2.0 - 0.5;
-                  return ShaderMask(
-                    blendMode: BlendMode.srcIn,
-                    shaderCallback: (bounds) {
-                      return LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        colors: [
-                          ink.withValues(alpha: 0.58),
-                          ink,
-                          ink.withValues(alpha: 0.58),
-                        ],
-                        stops: [
-                          (pos - 0.35).clamp(0.0, 1.0),
-                          pos.clamp(0.0, 1.0),
-                          (pos + 0.35).clamp(0.0, 1.0),
-                        ],
-                      ).createShader(bounds);
-                    },
-                    child: child,
-                  );
-                },
-                child: Text(
-                  widget.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: baseTextStyle,
+              if (reducedMotion)
+                labelWidget
+              else
+                AnimatedBuilder(
+                  animation: _shimmerController,
+                  builder: (context, child) {
+                    final pos = _shimmerController.value * 2.0 - 0.5;
+                    return ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (bounds) {
+                        return LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            ink.withValues(alpha: 0.58),
+                            ink,
+                            ink.withValues(alpha: 0.58),
+                          ],
+                          stops: [
+                            (pos - 0.35).clamp(0.0, 1.0),
+                            pos.clamp(0.0, 1.0),
+                            (pos + 0.35).clamp(0.0, 1.0),
+                          ],
+                        ).createShader(bounds);
+                      },
+                      child: child,
+                    );
+                  },
+                  child: labelWidget,
                 ),
-              ),
               if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
                 const SizedBox(height: 1),
                 Text(

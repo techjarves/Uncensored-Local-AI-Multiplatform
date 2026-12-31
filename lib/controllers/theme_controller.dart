@@ -11,10 +11,13 @@ class ThemeController extends GetxController {
   static const String _key = 'isDarkMode';
   static const String _thinkingStyleKey = 'thinking_style';
   static const String _facePackKey = 'face_pack';
+  static const String _indicatorModeKey = 'indicator_mode';
 
   Box get _box => Hive.box('settings');
 
   final RxBool _isDarkMode = false.obs;
+  final Rx<OwnMindIndicatorMode> indicatorMode =
+      OwnMindIndicatorMode.face.obs;
   final Rx<OwnMindThinkingStyle> thinkingStyle =
       OwnMindThinkingStyle.matrixSweep.obs;
   final Rx<OwnMindFacePack> facePack = OwnMindFacePack.capsule.obs;
@@ -53,6 +56,13 @@ class ThemeController extends GetxController {
 
   static Color uncensoredText(BuildContext context) =>
       context.isDark ? AppColors.darkRedText : AppColors.lightRedText;
+
+  static OwnMindIndicatorMode _parseIndicatorMode(String? raw) {
+    return switch (raw) {
+      'orb' => OwnMindIndicatorMode.orb,
+      _ => OwnMindIndicatorMode.face,
+    };
+  }
 
   static OwnMindThinkingStyle _parseThinkingStyle(String? raw) {
     return switch (raw) {
@@ -95,6 +105,12 @@ class ThemeController extends GetxController {
 
       try {
         final storage = _tryGetStorage();
+        final rawMode = storage?.indicatorMode ??
+            (_box.get(_indicatorModeKey) is String
+                ? _box.get(_indicatorModeKey) as String
+                : null);
+        indicatorMode.value = _parseIndicatorMode(rawMode);
+
         final rawStyle = storage?.thinkingStyle ??
             (_box.get(_thinkingStyleKey) is String
                 ? _box.get(_thinkingStyleKey) as String
@@ -124,6 +140,22 @@ class ThemeController extends GetxController {
       }
     }
     Get.changeThemeMode(themeMode);
+  }
+
+  void setIndicatorMode(OwnMindIndicatorMode mode) {
+    indicatorMode.value = mode;
+    final storage = _tryGetStorage();
+    if (storage != null) {
+      storage.indicatorMode = mode.name;
+      return;
+    }
+    if (Hive.isBoxOpen('settings')) {
+      try {
+        _box.put(_indicatorModeKey, mode.name);
+      } catch (e) {
+        _logError('Failed to save indicator mode: $e');
+      }
+    }
   }
 
   void setThinkingStyle(OwnMindThinkingStyle style) {

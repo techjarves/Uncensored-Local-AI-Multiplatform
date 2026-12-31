@@ -299,10 +299,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ),
                                 )
                               else
-                                OwnMindFace(
+                                OwnMindStatusIcon(
+                                  mode: _themeCtrl.indicatorMode.value,
+                                  style: _themeCtrl.thinkingStyle.value,
                                   size: 24,
                                   mood: OwnMindFaceMood.loading,
-                                  pack: _themeCtrl.facePack.value,
+                                  facePack: _themeCtrl.facePack.value,
                                   color: context.text,
                                   backgroundColor: context.bgCard,
                                 ),
@@ -414,18 +416,14 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Row(
                 children: [
-                  OwnMindFace(
+                  OwnMindStatusIcon(
+                    mode: _themeCtrl.indicatorMode.value,
+                    style: _themeCtrl.thinkingStyle.value,
                     size: 20,
                     mood: OwnMindFaceMood.loading,
-                    pack: facePack,
+                    facePack: facePack,
                     color: context.text,
                     backgroundColor: context.bgCard,
-                  ),
-                  const SizedBox(width: 6),
-                  OwnMindOrbitIcon(
-                    style: OwnMindThinkingStyle.matrixSweep,
-                    size: 18,
-                    color: context.text,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1024,12 +1022,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    OwnMindFace(
+                    OwnMindStatusIcon(
+                      mode: _themeCtrl.indicatorMode.value,
+                      style: _themeCtrl.thinkingStyle.value,
                       size: 16,
                       mood: loaded
                           ? OwnMindFaceMood.idle
                           : OwnMindFaceMood.sleepy,
-                      pack: pack,
+                      facePack: pack,
                       color: context.text,
                       backgroundColor: context.bgCard,
                     ),
@@ -1217,8 +1217,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: () => _showQuickActionsSheet(context),
                       customBorder: const CircleBorder(),
                       child: SizedBox(
-                        width: 40,
-                        height: 40,
+                        width: 44,
+                        height: 44,
                         child: Icon(
                           Icons.add_rounded,
                           size: 20,
@@ -1294,8 +1294,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => _showSpeedProfileSheet(context),
                     borderRadius: BorderRadius.circular(20),
                     child: SizedBox(
-                      width: 38,
-                      height: 38,
+                      width: 44,
+                      height: 44,
                       child: Center(
                         child: Icon(
                           Icons.bolt_rounded,
@@ -1372,8 +1372,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: 40,
-            height: 40,
+            width: 44,
+            height: 44,
             child: Icon(icon, size: 19, color: iconColor),
           ),
         ),
@@ -1745,10 +1745,12 @@ class _HomeScreenState extends State<HomeScreen> {
                             height: 34,
                             child: Center(
                               child: isLoading
-                                  ? OwnMindFace(
+                                  ? OwnMindStatusIcon(
+                                      mode: _themeCtrl.indicatorMode.value,
+                                      style: _themeCtrl.thinkingStyle.value,
                                       size: 18,
                                       mood: OwnMindFaceMood.loading,
-                                      pack: facePack,
+                                      facePack: facePack,
                                       color: context.text,
                                       backgroundColor: context.bgCard,
                                     )

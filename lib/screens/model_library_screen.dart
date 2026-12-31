@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../models/ai_model_info.dart';
+import '../models/download_state.dart';
 import '../services/hf_catalog_service.dart';
 import '../services/inference/inference_engine.dart';
 import '../services/llm_service.dart';
@@ -13,6 +14,7 @@ import '../services/model_manager.dart';
 import '../theme/app_colors.dart';
 import '../widgets/model_card.dart';
 import '../widgets/ownmind_face.dart';
+import 'downloads_screen.dart';
 
 class ModelLibraryScreen extends StatelessWidget {
   final bool embedded;
@@ -141,6 +143,8 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
                   ),
                 ),
                 const Spacer(),
+                _DownloadsButton(manager: manager, ctrl: ctrl),
+                const SizedBox(width: 8),
                 _ImportButton(ctrl: ctrl),
               ],
             ),
@@ -176,6 +180,9 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
           ),
         ),
 
+        // ── Slim live active downloads strip (only when downloading) ──
+        _ActiveDownloadsBanner(manager: manager, ctrl: ctrl),
+
         // ── Active tab body ──────────────────────────────
         Expanded(
           child: IndexedStack(
@@ -208,8 +215,8 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(12),
           child: Container(
-            width: 40,
-            height: 40,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: context.border),
@@ -237,7 +244,7 @@ class _ModelLibraryBodyState extends State<_ModelLibraryBody> {
           onTap: () => setState(() => _activeTab = index),
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            height: 40,
+            height: 44,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
@@ -1016,6 +1023,7 @@ class _HfHubTabState extends State<_HfHubTab> {
                   final tc = Get.find<ThemeController>();
                   return OwnMindThinkingIndicator(
                     label: 'Searching Hugging Face Hub…',
+                    mode: tc.indicatorMode.value,
                     style: tc.thinkingStyle.value,
                     facePack: tc.facePack.value,
                     mood: OwnMindFaceMood.curious,
@@ -1025,6 +1033,7 @@ class _HfHubTabState extends State<_HfHubTab> {
                 })
               : OwnMindThinkingIndicator(
                   label: 'Searching Hugging Face Hub…',
+                  mode: OwnMindIndicatorMode.face,
                   mood: OwnMindFaceMood.curious,
                   size: 30,
                   color: context.text,
@@ -1418,6 +1427,9 @@ class _HfRepoFilesSheetState extends State<_HfRepoFilesSheet> {
                 padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
                 child: OwnMindThinkingIndicator(
                   label: 'Loading GGUF files…',
+                  mode: Get.isRegistered<ThemeController>()
+                      ? Get.find<ThemeController>().indicatorMode.value
+                      : OwnMindIndicatorMode.face,
                   style: Get.isRegistered<ThemeController>()
                       ? Get.find<ThemeController>().thinkingStyle.value
                       : OwnMindThinkingStyle.matrixSweep,
@@ -1770,6 +1782,257 @@ class _ReactiveModelCard extends StatelessWidget {
   }
 }
 
+/// Editorial top-bar Downloads button with live active badge/progress ring.
+class _DownloadsButton extends StatelessWidget {
+  final ModelManager manager;
+  final ModelController ctrl;
+  const _DownloadsButton({required this.manager, required this.ctrl});
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      manager.tick.value;
+      final activeList =
+          manager.activeDownloads.values.where((s) => s.isActive).toList();
+      final isImporting = ctrl.isImportingModel.value;
+      final activeCount = activeList.length + (isImporting ? 1 : 0);
+      final pausedCount = manager.partialDownloads.length;
+
+      final expected = activeList.fold<double>(
+        0,
+        (sum, s) => sum + (s.totalBytes > 0 ? s.totalBytes : 0),
+      );
+      final received =
+          activeList.fold<double>(0, (sum, s) => sum + s.receivedBytes);
+      final ringProgress =
+          expected > 0 ? (received / expected).clamp(0.0, 1.0) : null;
+
+      final semanticLabel = activeCount > 0
+          ? 'Downloads, $activeCount active'
+          : pausedCount > 0
+              ? 'Downloads, $pausedCount paused'
+              : 'Downloads';
+
+      return Semantics(
+        button: true,
+        label: semanticLabel,
+        child: Tooltip(
+          message: semanticLabel,
+          child: Material(
+            color: activeCount > 0 ? context.bgPanel : context.bgCard,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              onTap: () => Get.to(() => const DownloadsScreen()),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: activeCount > 0 ? context.text : context.border,
+                    width: activeCount > 0 ? 1.2 : 1.0,
+                  ),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (activeCount > 0)
+                      SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                          value: ringProgress,
+                          strokeWidth: 2.2,
+                          backgroundColor: context.border,
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(context.text),
+                        ),
+                      ),
+                    Icon(
+                      Icons.download_rounded,
+                      size: activeCount > 0 ? 15 : 19,
+                      color: context.text,
+                    ),
+                    if (activeCount > 0)
+                      Positioned(
+                        top: 3,
+                        right: 3,
+                        child: Container(
+                          constraints: const BoxConstraints(
+                            minWidth: 16,
+                            minHeight: 16,
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          decoration: BoxDecoration(
+                            color: context.primaryFill,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Center(
+                            child: Text(
+                              '$activeCount',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: context.onPrimaryFill,
+                                height: 1.0,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (pausedCount > 0)
+                      Positioned(
+                        top: 7,
+                        right: 7,
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: context.orangeText,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+/// Slim live strip shown below the tab switch only while downloads are active.
+class _ActiveDownloadsBanner extends StatelessWidget {
+  final ModelManager manager;
+  final ModelController ctrl;
+  const _ActiveDownloadsBanner({required this.manager, required this.ctrl});
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      manager.tick.value;
+      final activeList =
+          manager.activeDownloads.values.where((s) => s.isActive).toList();
+      final isImporting = ctrl.isImportingModel.value;
+      final count = activeList.length + (isImporting ? 1 : 0);
+      if (count == 0) return const SizedBox.shrink();
+
+      final received =
+          activeList.fold<double>(0, (sum, s) => sum + s.receivedBytes);
+      final expected = activeList.fold<double>(
+        0,
+        (sum, s) => sum + (s.totalBytes > 0 ? s.totalBytes : 0),
+      );
+      final speed =
+          activeList.fold<double>(0, (sum, s) => sum + s.speedBytesPerSec);
+      final hasExpected = expected > 0;
+      final progress =
+          hasExpected ? (received / expected).clamp(0.0, 1.0) : null;
+      final pct = hasExpected ? (progress! * 100).round() : 0;
+
+      final label = activeList.length == 1
+          ? activeList.first.title
+          : count == 1 && isImporting
+              ? 'Importing local model…'
+              : '$count downloads in progress';
+
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Material(
+              color: context.bgCard,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                onTap: () => Get.to(() => const DownloadsScreen()),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: context.border),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.downloading_rounded,
+                            size: 18,
+                            color: context.text,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.text,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (hasExpected)
+                            Text(
+                              '$pct%',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                fontFamily: 'monospace',
+                                color: context.text,
+                              ),
+                            ),
+                          if (speed > 0) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '${DownloadState.formatBytes(speed)}/s',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontFamily: 'monospace',
+                                color: context.textM,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: context.textM,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 4,
+                          backgroundColor: context.bgPanel,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            context.primaryFill,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
 /// Monochrome pill button for the import action
 class _ImportButton extends StatelessWidget {
   final ModelController ctrl;
@@ -1779,16 +2042,17 @@ class _ImportButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: context.primaryFill,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(22),
       child: InkWell(
         onTap: () => _showImportOptions(context),
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        borderRadius: BorderRadius.circular(22),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.add_rounded, size: 17, color: context.onPrimaryFill),
+              Icon(Icons.add_rounded, size: 18, color: context.onPrimaryFill),
               const SizedBox(width: 4),
               Text(
                 'Import',

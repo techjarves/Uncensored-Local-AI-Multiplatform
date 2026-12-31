@@ -27,6 +27,13 @@ class ChatBubble extends StatelessWidget {
     this.isStreaming = false,
   });
 
+  OwnMindIndicatorMode _currentIndicatorMode() {
+    if (Get.isRegistered<ThemeController>()) {
+      return Get.find<ThemeController>().indicatorMode.value;
+    }
+    return OwnMindIndicatorMode.face;
+  }
+
   OwnMindFacePack _currentFacePack() {
     if (Get.isRegistered<ThemeController>()) {
       return Get.find<ThemeController>().facePack.value;
@@ -141,6 +148,7 @@ class ChatBubble extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4, bottom: 4),
               child: OwnMindThinkingIndicator(
                 label: 'Thinking…',
+                mode: themeCtrl.indicatorMode.value,
                 style: themeCtrl.thinkingStyle.value,
                 facePack: themeCtrl.facePack.value,
                 mood: OwnMindFaceMood.thinking,
@@ -154,6 +162,7 @@ class ChatBubble extends StatelessWidget {
           padding: const EdgeInsets.only(top: 4, bottom: 4),
           child: OwnMindThinkingIndicator(
             label: 'Thinking…',
+            mode: _currentIndicatorMode(),
             style: _currentThinkingStyle(),
             facePack: _currentFacePack(),
             mood: OwnMindFaceMood.thinking,
@@ -177,13 +186,19 @@ class ChatBubble extends StatelessWidget {
     final modelName = _activeModelLabel();
     final hasTheme = Get.isRegistered<ThemeController>();
 
-    Widget buildFace(OwnMindFacePack pack) {
-      return OwnMindFace(
+    Widget buildIcon(
+      OwnMindIndicatorMode mode,
+      OwnMindFacePack pack,
+      OwnMindThinkingStyle style,
+    ) {
+      return OwnMindStatusIcon(
+        mode: mode,
+        style: style,
         size: 18,
         mood: isCurrentlyStreaming
             ? OwnMindFaceMood.streaming
             : OwnMindFaceMood.idle,
-        pack: pack,
+        facePack: pack,
         color: context.text,
         backgroundColor: context.bgCard,
         borderColor: context.text.withValues(alpha: 0.72),
@@ -196,9 +211,20 @@ class ChatBubble extends StatelessWidget {
       child: Row(
         children: [
           if (hasTheme)
-            Obx(() => buildFace(Get.find<ThemeController>().facePack.value))
+            Obx(() {
+              final tc = Get.find<ThemeController>();
+              return buildIcon(
+                tc.indicatorMode.value,
+                tc.facePack.value,
+                tc.thinkingStyle.value,
+              );
+            })
           else
-            buildFace(_currentFacePack()),
+            buildIcon(
+              _currentIndicatorMode(),
+              _currentFacePack(),
+              _currentThinkingStyle(),
+            ),
           const SizedBox(width: 8),
           Flexible(
             child: Text(

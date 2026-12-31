@@ -198,10 +198,10 @@ void main() {
   test('sendMessage forwards temperature and blocks re-entrant sends', () async {
     chatCtrl.newChat();
     chatCtrl.updateTemperature(0.25);
-    fakeEngine.delayPerToken = const Duration(milliseconds: 25);
+    fakeEngine.delayPerToken = const Duration(milliseconds: 120);
 
     final f1 = chatCtrl.sendMessage('First');
-    await Future.delayed(const Duration(milliseconds: 5));
+    await Future.delayed(const Duration(milliseconds: 10));
     final f2 = chatCtrl.sendMessage('Duplicate');
     await Future.wait([f1, f2]);
 

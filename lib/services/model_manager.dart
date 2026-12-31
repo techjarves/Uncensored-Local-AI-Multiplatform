@@ -30,7 +30,10 @@ class ModelManager extends GetxService {
 
   // ── Download tracking ──────────────────────────────────────
   final activeDownloads = <String, DownloadState>{}.obs;
+  final downloadHistory = <DownloadState>[].obs;
+  final partialDownloads = <PartialDownloadInfo>[].obs;
   final tick = 0.obs;
+  static const int _maxDownloadHistory = 25;
 
   final Map<String, http.Client> _httpClients = {};
   final Map<String, Future<void>> _inFlightDownloads = {};
@@ -54,8 +57,24 @@ class ModelManager extends GetxService {
     _modelsDir = await _getModelsDir();
     await _loadCatalog();
     await scanDownloaded();
+    await scanPartialDownloads();
     return this;
   }
+
+  int get activeDownloadCount =>
+      activeDownloads.values.where((s) => s.isActive).length;
+
+  double get totalActiveBytesPerSec => activeDownloads.values
+      .where((s) => s.isActive)
+      .fold(0.0, (sum, s) => sum + s.speedBytesPerSec);
+
+  double get totalActiveReceivedBytes => activeDownloads.values
+      .where((s) => s.isActive)
+      .fold(0.0, (sum, s) => sum + s.receivedBytes);
+
+  double get totalActiveExpectedBytes => activeDownloads.values
+      .where((s) => s.isActive && s.totalBytes > 0)
+      .fold(0.0, (sum, s) => sum + s.totalBytes);
 
   void _logWarn(String message) {
     try {
@@ -363,12 +382,20 @@ class ModelManager extends GetxService {
       _logWarn('WakelockService not available: $e');
     }
 
+    final expectedTotal = (model.sizeBytes != null && model.sizeBytes! > 0)
+        ? model.sizeBytes!.toDouble()
+        : model.sizeGb * 1024 * 1024 * 1024;
     final state = DownloadState(
       filename: safeName,
-      totalBytes: model.sizeGb * 1024 * 1024 * 1024,
+      displayName: model.name,
+      repoId: model.repoId,
+      quant: model.quant,
+      modelInfo: model,
+      totalBytes: expectedTotal,
       phase: DownloadPhase.connecting,
     );
     activeDownloads[safeName] = state;
+    downloadHistory.removeWhere((h) => h.filename == safeName);
     _notifyUI();
 
     final filePath = safeModelPath(safeName);
@@ -611,11 +638,18 @@ class ModelManager extends GetxService {
         } catch (_) {}
       }
       state.isActive = false;
+      state.finishedAt ??= DateTime.now();
+      state.speedBytesPerSec = 0;
       if (identical(_httpClients[safeName], client)) {
         _httpClients.remove(safeName);
       }
       if (identical(activeDownloads[safeName], state)) {
         activeDownloads.remove(safeName);
+      }
+      if (state.phase == DownloadPhase.completed ||
+          state.phase == DownloadPhase.failed ||
+          state.phase == DownloadPhase.cancelled) {
+        _recordDownloadHistory(state);
       }
       client.close();
       if (identical(_inFlightDownloads[safeName], completion.future)) {
@@ -625,9 +659,110 @@ class ModelManager extends GetxService {
         completion.complete();
       }
       _notifyUI();
+      unawaited(scanPartialDownloads());
       try {
         await wakelockService?.disable(holder: holder);
       } catch (_) {}
+    }
+  }
+
+  void _recordDownloadHistory(DownloadState state) {
+    downloadHistory.removeWhere((h) => h.filename == state.filename);
+    downloadHistory.insert(0, state);
+    if (downloadHistory.length > _maxDownloadHistory) {
+      downloadHistory.removeRange(_maxDownloadHistory, downloadHistory.length);
+    }
+  }
+
+  /// Scan the models directory for incomplete `.gguf.part` files not currently
+  /// downloading so the Downloads page can show resumable/paused items.
+  Future<List<PartialDownloadInfo>> scanPartialDownloads() async {
+    final result = <PartialDownloadInfo>[];
+    try {
+      final dir = Directory(_modelsDir);
+      if (!await dir.exists()) {
+        partialDownloads.clear();
+        return result;
+      }
+
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final base = p.basename(entity.path);
+        if (!base.toLowerCase().endsWith('.gguf.part')) continue;
+        final modelFilename = base.substring(0, base.length - '.part'.length);
+        if (isDownloading(modelFilename)) continue;
+        try {
+          final stat = await entity.stat();
+          if (stat.size <= 0) continue;
+          AiModelInfo? match;
+          for (final m in catalog) {
+            if (_trySanitize(m.filename) == modelFilename) {
+              match = m;
+              break;
+            }
+          }
+          final expected = match == null
+              ? 0.0
+              : ((match.sizeBytes != null && match.sizeBytes! > 0)
+                  ? match.sizeBytes!.toDouble()
+                  : match.sizeGb * 1024 * 1024 * 1024);
+          result.add(
+            PartialDownloadInfo(
+              filename: modelFilename,
+              bytesDownloaded: stat.size,
+              totalBytes: expected,
+              lastModified: stat.modified,
+              modelInfo: match,
+            ),
+          );
+        } catch (_) {}
+      }
+
+      result.sort((a, b) => b.lastModified.compareTo(a.lastModified));
+      partialDownloads.assignAll(result);
+    } catch (e) {
+      _logWarn('Failed to scan partial downloads: $e');
+    }
+    return result;
+  }
+
+  /// Delete a paused/incomplete `.part` download (and its `.etag` sidecar).
+  Future<void> deletePartialDownload(String filename) async {
+    final safeName = sanitizeFilename(filename);
+    if (isDownloading(safeName)) {
+      cancelDownload(safeName);
+    }
+    final inFlight = _inFlightDownloads[safeName];
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {}
+    }
+    final filePath = safeModelPath(safeName);
+    await _deleteIfExists(File('$filePath.part'));
+    await _deleteIfExists(File('$filePath.part.etag'));
+    downloadHistory.removeWhere(
+      (h) => h.filename == safeName && h.phase == DownloadPhase.cancelled,
+    );
+    await scanPartialDownloads();
+    _notifyUI();
+  }
+
+  void clearDownloadHistory() {
+    downloadHistory.clear();
+    _notifyUI();
+  }
+
+  void removeFromDownloadHistory(String filename) {
+    final safeName = _trySanitize(filename) ?? filename;
+    downloadHistory.removeWhere((h) => h.filename == safeName);
+    _notifyUI();
+  }
+
+  void cancelAllDownloads() {
+    final activeNames = activeDownloads.keys.toList();
+    for (final name in activeNames) {
+      cancelDownload(name);
     }
   }
 
@@ -646,12 +781,16 @@ class ModelManager extends GetxService {
     if (state != null) {
       state.isCancelled = true;
       state.isActive = false;
+      state.speedBytesPerSec = 0;
+      state.finishedAt ??= DateTime.now();
       state.phase = DownloadPhase.cancelled;
       activeDownloads.remove(safeName);
+      _recordDownloadHistory(state);
     }
     final client = _httpClients.remove(safeName);
     client?.close();
     _notifyUI();
+    unawaited(scanPartialDownloads());
   }
 
   /// Delete a downloaded model safely (cancels and awaits any active download first).
@@ -670,7 +809,9 @@ class ModelManager extends GetxService {
     await _deleteIfExists(file);
     await _deleteIfExists(File('${file.path}.part'));
     await _deleteIfExists(File('${file.path}.part.etag'));
+    downloadHistory.removeWhere((h) => h.filename == safeName);
     _markDeleted(safeName);
+    unawaited(scanPartialDownloads());
   }
 
   /// Move a model file into the models directory atomically (validates GGUF

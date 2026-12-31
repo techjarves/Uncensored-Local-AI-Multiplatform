@@ -80,8 +80,8 @@ class _SettingsBody extends StatelessWidget {
                         onTap: () => Get.back(),
                         borderRadius: BorderRadius.circular(12),
                         child: Container(
-                          width: 40,
-                          height: 40,
+                          width: 44,
+                          height: 44,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(color: context.border),
@@ -766,8 +766,10 @@ class _AppearancePersonalityCard extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Obx(() {
           final isDark = themeCtrl.isDarkMode;
+          final currentMode = themeCtrl.indicatorMode.value;
           final currentPack = themeCtrl.facePack.value;
           final currentStyle = themeCtrl.thinkingStyle.value;
+          final isFaceMode = currentMode == OwnMindIndicatorMode.face;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -813,9 +815,9 @@ class _AppearancePersonalityCard extends StatelessWidget {
               Divider(height: 1, color: context.borderFaint),
               const SizedBox(height: 16),
 
-              // Face Pack picker with live animated previews
+              // Exclusive Thinking Indicator selector: Face OR Orb
               Text(
-                'Face Pack',
+                'Thinking Indicator',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -824,154 +826,250 @@ class _AppearancePersonalityCard extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                'Animated monochrome expressions used in chat, loading & status badges.',
+                'Choose either the animated Face or the geometric Orb — only one appears at a time.',
                 style: TextStyle(fontSize: 12, color: context.textD),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  for (final opt in _facePackOptions) ...[
-                    Expanded(
-                      child: Material(
-                        color: currentPack == opt.$1
-                            ? context.bgPanel
-                            : context.bg,
-                        borderRadius: BorderRadius.circular(14),
-                        child: InkWell(
-                          onTap: () => themeCtrl.setFacePack(opt.$1),
-                          borderRadius: BorderRadius.circular(14),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 12,
-                              horizontal: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: currentPack == opt.$1
-                                    ? context.text
-                                    : context.border,
-                                width: currentPack == opt.$1 ? 1.4 : 1.0,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                                SizedBox(
-                                  height: 32,
-                                  child: Center(
-                                    child: OwnMindFace(
-                                      size: 24,
-                                      mood: OwnMindFaceMood.happy,
-                                      pack: opt.$1,
-                                      color: context.text,
-                                      backgroundColor: context.bgCard,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  opt.$2,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: currentPack == opt.$1
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: context.text,
-                                  ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  opt.$3,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: context.textD,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: context.bgPanel,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: context.border),
+                ),
+                child: Row(
+                  children: [
+                    _indicatorModeOption(
+                      context,
+                      label: 'Face',
+                      selected: isFaceMode,
+                      preview: OwnMindFace(
+                        size: 16,
+                        mood: OwnMindFaceMood.happy,
+                        pack: currentPack,
+                        color: isFaceMode ? context.text : context.textM,
+                        backgroundColor: context.bgCard,
                       ),
+                      onTap: () =>
+                          themeCtrl.setIndicatorMode(OwnMindIndicatorMode.face),
                     ),
-                    if (opt != _facePackOptions.last) const SizedBox(width: 8),
+                    _indicatorModeOption(
+                      context,
+                      label: 'Orb',
+                      selected: !isFaceMode,
+                      preview: OwnMindOrbitIcon(
+                        style: currentStyle,
+                        size: 18,
+                        color: !isFaceMode ? context.text : context.textM,
+                      ),
+                      onTap: () =>
+                          themeCtrl.setIndicatorMode(OwnMindIndicatorMode.orb),
+                    ),
                   ],
-                ],
-              ),
-
-              const SizedBox(height: 20),
-              Divider(height: 1, color: context.borderFaint),
-              const SizedBox(height: 16),
-
-              // Thinking Animation picker with live previews
-              Text(
-                'Thinking Animation',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: context.text,
                 ),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final opt in _thinkingOptions)
-                    Material(
-                      color: currentStyle == opt.$1
-                          ? context.bgPanel
-                          : context.bg,
-                      borderRadius: BorderRadius.circular(12),
-                      child: InkWell(
-                        onTap: () => themeCtrl.setThinkingStyle(opt.$1),
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: currentStyle == opt.$1
-                                  ? context.text
-                                  : context.border,
-                              width: currentStyle == opt.$1 ? 1.4 : 1.0,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              OwnMindOrbitIcon(
-                                style: opt.$1,
-                                size: 22,
+
+              const SizedBox(height: 16),
+
+              // Conditional sub-picker for the active mode only
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  child: isFaceMode
+                      ? Column(
+                          key: const ValueKey('face_picker'),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Face Style',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
                                 color: context.text,
                               ),
-                              const SizedBox(width: 8),
-                              Text(
-                                opt.$2,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: currentStyle == opt.$1
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                  color: context.text,
-                                ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                for (final opt in _facePackOptions) ...[
+                                  Expanded(
+                                    child: Semantics(
+                                      selected: currentPack == opt.$1,
+                                      button: true,
+                                      label: '${opt.$2} face style',
+                                      child: Material(
+                                        color: currentPack == opt.$1
+                                            ? context.bgPanel
+                                            : context.bg,
+                                        borderRadius: BorderRadius.circular(14),
+                                        child: InkWell(
+                                          onTap: () =>
+                                              themeCtrl.setFacePack(opt.$1),
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 12,
+                                              horizontal: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              border: Border.all(
+                                                color: currentPack == opt.$1
+                                                    ? context.text
+                                                    : context.border,
+                                                width: currentPack == opt.$1
+                                                    ? 1.4
+                                                    : 1.0,
+                                              ),
+                                            ),
+                                            child: Column(
+                                              children: [
+                                                SizedBox(
+                                                  height: 32,
+                                                  child: Center(
+                                                    child: OwnMindFace(
+                                                      size: 24,
+                                                      mood:
+                                                          OwnMindFaceMood.happy,
+                                                      pack: opt.$1,
+                                                      color: context.text,
+                                                      backgroundColor:
+                                                          context.bgCard,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 6),
+                                                Text(
+                                                  opt.$2,
+                                                  style: TextStyle(
+                                                    fontSize: 12.5,
+                                                    fontWeight:
+                                                        currentPack == opt.$1
+                                                            ? FontWeight.w700
+                                                            : FontWeight.w500,
+                                                    color: context.text,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 1),
+                                                Text(
+                                                  opt.$3,
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    color: context.textD,
+                                                  ),
+                                                  textAlign: TextAlign.center,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (opt != _facePackOptions.last)
+                                    const SizedBox(width: 8),
+                                ],
+                              ],
+                            ),
+                          ],
+                        )
+                      : Column(
+                          key: const ValueKey('orb_picker'),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Orb Animation',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.text,
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final opt in _thinkingOptions)
+                                  Semantics(
+                                    selected: currentStyle == opt.$1,
+                                    button: true,
+                                    label: '${opt.$2} orb animation',
+                                    child: Material(
+                                      color: currentStyle == opt.$1
+                                          ? context.bgPanel
+                                          : context.bg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: InkWell(
+                                        onTap: () => themeCtrl
+                                            .setThinkingStyle(opt.$1),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          constraints: const BoxConstraints(
+                                            minHeight: 44,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: currentStyle == opt.$1
+                                                  ? context.text
+                                                  : context.border,
+                                              width: currentStyle == opt.$1
+                                                  ? 1.4
+                                                  : 1.0,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              OwnMindOrbitIcon(
+                                                style: opt.$1,
+                                                size: 22,
+                                                color: context.text,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                opt.$2,
+                                                style: TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight:
+                                                      currentStyle == opt.$1
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w500,
+                                                  color: context.text,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
-                      ),
-                    ),
-                ],
+                ),
               ),
 
               const SizedBox(height: 14),
 
-              // Live combined preview strip
+              // Live exclusive preview strip
               Container(
                 width: double.infinity,
                 padding:
@@ -996,6 +1094,7 @@ class _AppearancePersonalityCard extends StatelessWidget {
                     Flexible(
                       child: OwnMindThinkingIndicator(
                         label: 'Thinking…',
+                        mode: currentMode,
                         style: currentStyle,
                         facePack: currentPack,
                         mood: OwnMindFaceMood.thinking,
@@ -1009,6 +1108,57 @@ class _AppearancePersonalityCard extends StatelessWidget {
             ],
           );
         }),
+      ),
+    );
+  }
+
+  Widget _indicatorModeOption(
+    BuildContext context, {
+    required String label,
+    required Widget preview,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: Semantics(
+        selected: selected,
+        button: true,
+        label: '$label thinking indicator',
+        child: Material(
+          color: selected ? context.bgCard : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+          elevation: selected && !context.isDark ? 0.5 : 0,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(9),
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(9),
+                border: selected ? Border.all(color: context.border) : null,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 28,
+                    height: 20,
+                    child: Center(child: preview),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected ? context.text : context.textM,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1028,7 +1178,7 @@ class _AppearancePersonalityCard extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(9),
           child: Container(
-            height: 40,
+            height: 44,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(9),
               border: selected ? Border.all(color: context.border) : null,

@@ -394,10 +394,16 @@ class ModelCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              OwnMindFace(
+              OwnMindStatusIcon(
+                mode: Get.isRegistered<ThemeController>()
+                    ? Get.find<ThemeController>().indicatorMode.value
+                    : OwnMindIndicatorMode.face,
+                style: Get.isRegistered<ThemeController>()
+                    ? Get.find<ThemeController>().thinkingStyle.value
+                    : OwnMindThinkingStyle.matrixSweep,
                 size: 20,
                 mood: OwnMindFaceMood.loading,
-                pack: _currentFacePack(),
+                facePack: _currentFacePack(),
                 color: context.text,
                 backgroundColor: context.bgCard,
                 borderColor: context.text.withValues(alpha: 0.72),
