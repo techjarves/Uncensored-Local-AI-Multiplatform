@@ -1,7 +1,7 @@
 name: portable_ai_flutter
 description: "Portable AI — Run uncensored local LLMs natively on any device."
 publish_to: 'none'
-version: 1.1.0+2
+version: 2.3.0+6
 
 environment:
   sdk: ^3.11.4
@@ -22,11 +22,13 @@ dependencies:
 
   # ── Networking / Downloads ──────────────────────────────────────
   http: ^1.2.2                     # HTTP requests + model downloading
+  crypto: ^3.0.7                   # SHA-256 model integrity verification
 
   # ── File System ─────────────────────────────────────────────────
   path_provider: ^2.1.5            # App documents / downloads dir
   path: ^1.9.1                     # Path string utilities
   file_picker: ^8.1.7              # Cross-platform file/folder picker
+  package_info_plus: ^9.0.1        # Dynamic app version metadata
 
   # ── UI Helpers ───────────────────────────────────────────────────
   flutter_markdown: ^0.7.6         # Render AI markdown responses

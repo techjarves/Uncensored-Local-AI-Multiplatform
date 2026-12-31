@@ -2,11 +2,30 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
-import '../theme/app_colors.dart';
 import '../services/log_service.dart';
+import '../theme/app_colors.dart';
 
-class LogsScreen extends StatelessWidget {
+class LogsScreen extends StatefulWidget {
   const LogsScreen({super.key});
+
+  @override
+  State<LogsScreen> createState() => _LogsScreenState();
+}
+
+class _LogsScreenState extends State<LogsScreen> {
+  String _activeFilter = 'ALL';
+
+  void _copyLogs(LogService logService) {
+    if (logService.logs.isEmpty) return;
+    final text = logService.exportAll();
+    Clipboard.setData(ClipboardData(text: text));
+    Get.snackbar(
+      'Logs Copied',
+      'Paths and tokens redacted before copying.',
+      snackPosition: SnackPosition.BOTTOM,
+      duration: const Duration(seconds: 2),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -16,111 +35,217 @@ class LogsScreen extends StatelessWidget {
       backgroundColor: context.bg,
       body: Column(
         children: [
-          // ── Top bar ──────────────────────────────────
           Container(
             padding: EdgeInsets.only(
               top: MediaQuery.of(context).padding.top,
-              left: 4,
-              right: 4,
+              left: 12,
+              right: 12,
+              bottom: 8,
             ),
             decoration: BoxDecoration(
               color: context.bg,
               border: Border(
-                bottom: BorderSide(color: context.border, width: 0.5),
+                bottom: BorderSide(color: context.borderFaint, width: 1),
               ),
             ),
-            child: SizedBox(
-              height: 52,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
               child: Row(
                 children: [
-                  IconButton(
-                    icon: Icon(Icons.arrow_back_rounded, color: context.text),
-                    onPressed: () => Get.back(),
+                  Tooltip(
+                    message: 'Back',
+                    child: Material(
+                      color: context.bgCard,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        onTap: () => Get.back(),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: context.border),
+                          ),
+                          child: Icon(
+                            Icons.arrow_back_rounded,
+                            size: 19,
+                            color: context.text,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   Text(
                     'App Logs',
-                    style: TextStyle(
-                      fontSize: 17,
+                    style: AppColors.serifStyle(
+                      fontSize: 22,
                       fontWeight: FontWeight.w600,
                       color: context.text,
+                      letterSpacing: -0.35,
                     ),
                   ),
                   const Spacer(),
-                  // Copy all logs
-                  IconButton(
-                    icon: Icon(Icons.copy_rounded, size: 20, color: context.textM),
-                    tooltip: 'Copy all logs',
-                    onPressed: () {
-                      final text = logService.exportAll();
-                      Clipboard.setData(ClipboardData(text: text));
-                      Get.snackbar(
-                        'Copied',
-                        'All logs copied to clipboard. Share on Telegram or GitHub!',
-                        snackPosition: SnackPosition.BOTTOM,
-                        duration: const Duration(seconds: 2),
-                      );
-                    },
-                  ),
-                  // Clear logs
-                  IconButton(
-                    icon: Icon(Icons.delete_outline_rounded, size: 20, color: context.textD),
-                    tooltip: 'Clear logs',
-                    onPressed: () {
-                      logService.clear();
-                      Get.snackbar(
-                        'Cleared',
-                        'All logs cleared.',
-                        snackPosition: SnackPosition.BOTTOM,
-                        duration: const Duration(seconds: 1),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 4),
+                  Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return IconButton(
+                      icon: Icon(
+                        Icons.copy_rounded,
+                        size: 20,
+                        color: empty ? context.textD : context.textM,
+                      ),
+                      tooltip: 'Copy redacted logs',
+                      onPressed: empty ? null : () => _copyLogs(logService),
+                    );
+                  }),
+                  Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return IconButton(
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: empty ? context.textD : context.textM,
+                      ),
+                      tooltip: 'Clear logs',
+                      onPressed: empty
+                          ? null
+                          : () => _confirmClear(context, logService),
+                    );
+                  }),
                 ],
               ),
             ),
           ),
 
-          // ── Filter chips ──────────────────────────────
-          _FilterBar(),
-
-          // ── Log list ──────────────────────────────────
+          // Filter chips with live counts
           Expanded(
-            child: Obx(() {
-              final filter = _FilterBar._activeFilter.value;
-              final allLogs = logService.logs.toList().reversed.toList();
-              final filtered = filter == 'ALL'
-                  ? allLogs
-                  : allLogs.where((e) => e.level == filter).toList();
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: 52,
+                      child: Obx(() {
+                        final logs = logService.logs;
+                        int infoCount = 0;
+                        int warnCount = 0;
+                        int errorCount = 0;
+                        for (final e in logs) {
+                          if (e.level == 'INFO') {
+                            infoCount++;
+                          } else if (e.level == 'WARN') {
+                            warnCount++;
+                          } else if (e.level == 'ERROR') {
+                            errorCount++;
+                          }
+                        }
+                        return ListView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          children: [
+                            _chip(context, 'All (${logs.length})', 'ALL'),
+                            _chip(context, 'Info ($infoCount)', 'INFO'),
+                            _chip(context, 'Warnings ($warnCount)', 'WARN'),
+                            _chip(context, 'Errors ($errorCount)', 'ERROR'),
+                          ],
+                        );
+                      }),
+                    ),
 
-              if (filtered.isEmpty) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.article_outlined, size: 48, color: context.textD),
-                      const SizedBox(height: 16),
-                      Text(
-                        'No logs yet.',
-                        style: TextStyle(color: context.textD, fontSize: 14),
-                      ),
-                    ],
-                  ),
-                );
-              }
+                    // Log list (indexed from tail — no full copy+reverse per notification)
+                    Expanded(
+                      child: Obx(() {
+                        final logs = logService.logs;
+                        if (logs.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.article_outlined,
+                                  size: 44,
+                                  color: context.textD,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No logs recorded yet.',
+                                  style: TextStyle(
+                                    color: context.textM,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
 
-              return ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemCount: filtered.length,
-                itemBuilder: (context, index) {
-                  final entry = filtered[index];
-                  return _LogTile(entry: entry);
-                },
-              );
-            }),
+                        if (_activeFilter == 'ALL') {
+                          final len = logs.length;
+                          return ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                            itemCount: len,
+                            itemBuilder: (context, index) => _LogTile(
+                              entry: logs[len - 1 - index],
+                            ),
+                          );
+                        }
+
+                        final filteredIndices = <int>[];
+                        for (int i = logs.length - 1; i >= 0; i--) {
+                          if (logs[i].level == _activeFilter) {
+                            filteredIndices.add(i);
+                          }
+                        }
+
+                        if (filteredIndices.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.filter_list_off_rounded,
+                                  size: 40,
+                                  color: context.textD,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No $_activeFilter logs.',
+                                  style: TextStyle(
+                                    color: context.textM,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextButton(
+                                  onPressed: () =>
+                                      setState(() => _activeFilter = 'ALL'),
+                                  child: Text(
+                                    'Show All Logs',
+                                    style: TextStyle(color: context.text),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+
+                        return ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                          itemCount: filteredIndices.length,
+                          itemBuilder: (context, index) => _LogTile(
+                            entry: logs[filteredIndices[index]],
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
 
-          // ── Bottom share banner ──────────────────────
           Container(
             padding: EdgeInsets.only(
               left: 16,
@@ -129,34 +254,36 @@ class LogsScreen extends StatelessWidget {
               bottom: MediaQuery.of(context).padding.bottom + 12,
             ),
             decoration: BoxDecoration(
-              color: context.bgPanel,
+              color: context.bg,
               border: Border(
-                top: BorderSide(color: context.border, width: 0.5),
+                top: BorderSide(color: context.borderFaint, width: 1),
               ),
             ),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  final text = logService.exportAll();
-                  Clipboard.setData(ClipboardData(text: text));
-                  Get.snackbar(
-                    'Logs Copied!',
-                    'Paste in Telegram or GitHub Issues to share with developers.',
-                    snackPosition: SnackPosition.BOTTOM,
-                    duration: const Duration(seconds: 3),
-                  );
-                },
-                icon: const Icon(Icons.share_rounded, size: 18),
-                label: const Text('Copy Logs to Share'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.accent,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Obx(() {
+                    final empty = logService.logs.isEmpty;
+                    return ElevatedButton.icon(
+                      onPressed: empty ? null : () => _copyLogs(logService),
+                      icon: const Icon(Icons.copy_all_rounded, size: 18),
+                      label: const Text(
+                        'Copy Redacted Logs',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: context.primaryFill,
+                        foregroundColor: context.onPrimaryFill,
+                        elevation: 0,
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    );
+                  }),
                 ),
               ),
             ),
@@ -165,38 +292,54 @@ class LogsScreen extends StatelessWidget {
       ),
     );
   }
-}
 
-// ── Filter bar ──────────────────────────────────────────────
-class _FilterBar extends StatelessWidget {
-  static final _activeFilter = 'ALL'.obs;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Obx(() => ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              _chip(context, 'All', 'ALL'),
-              _chip(context, 'Info', 'INFO'),
-              _chip(context, 'Warnings', 'WARN'),
-              _chip(context, 'Errors', 'ERROR'),
-            ],
-          )),
+  void _confirmClear(BuildContext context, LogService logService) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text('Clear Logs?', style: TextStyle(color: context.text)),
+        content: Text(
+          'This removes all in-memory diagnostic logs from the current session.',
+          style: TextStyle(color: context.textM, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Cancel', style: TextStyle(color: context.textM)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              logService.clear();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.redButtonFill,
+              foregroundColor: Colors.white,
+              elevation: 0,
+            ),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _chip(BuildContext context, String label, String value) {
-    final selected = _activeFilter.value == value;
-    final color = value == 'ERROR'
-        ? AppColors.red
+    final selected = _activeFilter == value;
+    final Color selectedBg = value == 'ERROR'
+        ? AppColors.redButtonFill
         : value == 'WARN'
             ? AppColors.orange
             : value == 'INFO'
-                ? AppColors.green
-                : AppColors.accent;
+                ? AppColors.greenButtonFill
+                : context.primaryFill;
+    final Color selectedFg = value == 'WARN'
+        ? AppColors.onOrange
+        : value == 'ALL'
+            ? context.onPrimaryFill
+            : Colors.white;
 
     return Padding(
       padding: const EdgeInsets.only(right: 8, top: 8, bottom: 8),
@@ -205,65 +348,72 @@ class _FilterBar extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected ? Colors.white : context.textM,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? selectedFg : context.textM,
           ),
         ),
         selected: selected,
-        onSelected: (_) => _activeFilter.value = value,
-        selectedColor: color,
-        backgroundColor: context.bgPanel,
-        side: BorderSide(color: selected ? color : context.border),
+        onSelected: (_) => setState(() => _activeFilter = value),
+        selectedColor: selectedBg,
+        backgroundColor: context.bgCard,
+        side: BorderSide(color: selected ? selectedBg : context.border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         showCheckmark: false,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: VisualDensity.compact,
       ),
     );
   }
 }
 
-// ── Single log entry tile ─────────────────────────────────────
 class _LogTile extends StatelessWidget {
   final LogEntry entry;
   const _LogTile({required this.entry});
 
   @override
   Widget build(BuildContext context) {
-    final Color levelColor;
+    final Color levelBase;
+    final Color levelFg;
     final IconData levelIcon;
     switch (entry.level) {
       case 'ERROR':
-        levelColor = AppColors.red;
+        levelBase = AppColors.red;
+        levelFg = context.redText;
         levelIcon = Icons.error_outline_rounded;
         break;
       case 'WARN':
-        levelColor = AppColors.orange;
+        levelBase = AppColors.orange;
+        levelFg = context.orangeText;
         levelIcon = Icons.warning_amber_rounded;
         break;
       default:
-        levelColor = AppColors.green;
+        levelBase = AppColors.green;
+        levelFg = context.greenText;
         levelIcon = Icons.info_outline_rounded;
     }
 
-    final time =
-        '${entry.timestamp.hour.toString().padLeft(2, '0')}:'
+    final time = '${entry.timestamp.hour.toString().padLeft(2, '0')}:'
         '${entry.timestamp.minute.toString().padLeft(2, '0')}:'
         '${entry.timestamp.second.toString().padLeft(2, '0')}';
 
+    // Redact paths, tokens, and query strings in display as well.
+    final safeMessage = LogService.redactForDisplay(entry.message);
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: levelColor.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: levelColor.withValues(alpha: 0.12)),
+        color: context.bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: entry.level == 'INFO'
+              ? context.border
+              : levelBase.withValues(alpha: 0.3),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(levelIcon, size: 14, color: levelColor),
-          const SizedBox(width: 8),
+          Icon(levelIcon, size: 15, color: levelFg),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -273,7 +423,7 @@ class _LogTile extends StatelessWidget {
                     Text(
                       time,
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 10.5,
                         color: context.textD,
                         fontFamily: 'monospace',
                       ),
@@ -282,30 +432,32 @@ class _LogTile extends StatelessWidget {
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 1),
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
                         decoration: BoxDecoration(
-                          color: levelColor.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(3),
+                          color: levelBase.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
                           entry.source!,
                           style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w600,
-                            color: levelColor,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: levelFg,
                           ),
                         ),
                       ),
                     ],
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  entry.message,
+                const SizedBox(height: 3),
+                SelectableText(
+                  safeMessage,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     color: context.text,
-                    height: 1.3,
+                    height: 1.4,
                   ),
                 ),
               ],

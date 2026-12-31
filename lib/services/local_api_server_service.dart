@@ -1,69 +1,172 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:get/get.dart';
 import 'package:llamadart/llamadart.dart';
 
 import 'chat_storage_service.dart';
 import 'llm_service.dart';
+import 'log_service.dart';
 import 'wakelock_service.dart';
 
 class LocalApiServerService extends GetxService {
   static const defaultHost = '127.0.0.1';
   static const defaultPort = 4891;
+  static const maxRequestBodyBytes = 2 * 1024 * 1024; // 2 MB DoS guard
+  static const Duration bodyReadTimeout = Duration(seconds: 20);
+  static const int maxMessagesCount = 256;
+  static const int maxStopSequences = 16;
+  static const String _wakelockHolder = 'api_server';
 
   final LlmService _llm = Get.find<LlmService>();
   final ChatStorageService _storage = Get.find<ChatStorageService>();
 
   HttpServer? _server;
+  StreamSubscription<HttpRequest>? _subscription;
+  InternetAddress? _boundAddress;
+  Future<void> _lifecycleOp = Future<void>.value();
+  bool _requestInFlight = false;
+  String? _cachedDeviceIp;
 
   final isRunning = false.obs;
   final isStarting = false.obs;
   final errorMessage = ''.obs;
   final port = defaultPort.obs;
   final allInterfaces = false.obs;
+  final authEnabled = false.obs;
+  final authToken = ''.obs;
+  final allowedOrigins = ''.obs;
 
   String get host => allInterfaces.value ? '0.0.0.0' : defaultHost;
   String get baseUrl {
     if (allInterfaces.value) {
-      return 'http://<device-ip>:${port.value}/v1';
+      final ip = _cachedDeviceIp;
+      return 'http://${ip ?? '<device-ip>'}:${port.value}/v1';
     }
     return 'http://$defaultHost:${port.value}/v1';
   }
-  bool get isBusy => _llm.isGenerating.value;
+
+  /// Auth is enforced if explicitly enabled OR whenever bound to all interfaces (`0.0.0.0`).
+  bool get isAuthRequired => authEnabled.value || allInterfaces.value;
+  bool get isBusy => _requestInFlight || _llm.isGenerating.value;
   bool get hasLoadedModel => _llm.isLoaded.value;
   String get modelId => _llm.publicModelId;
+
+  void _logWarn(String message) {
+    try {
+      if (Get.isRegistered<LogService>()) {
+        Get.find<LogService>().warn(
+          LogService.redactPaths(message),
+          source: 'LocalAPI',
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _logError(String message) {
+    try {
+      if (Get.isRegistered<LogService>()) {
+        Get.find<LogService>().error(
+          LogService.redactPaths(message),
+          source: 'LocalAPI',
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<T> _runSerialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final prev = _lifecycleOp;
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _lifecycleOp = next;
+    return completer.future;
+  }
+
+  void _attachListener(HttpServer server) {
+    _subscription = server.listen(
+      _handleRequest,
+      onError: (Object error) {
+        errorMessage.value = error.toString();
+        _logError('HTTP server error: $error');
+      },
+    );
+  }
 
   Future<LocalApiServerService> init() async {
     port.value = _normalizePort(_storage.localApiServerPort);
     allInterfaces.value = _storage.localApiAllInterfaces;
+    authEnabled.value = _storage.localApiAuthEnabled;
+    authToken.value = _storage.localApiAuthToken;
+    allowedOrigins.value = _storage.localApiAllowedOrigins;
+    if (isAuthRequired && authToken.value.isEmpty) {
+      authToken.value = _storage.ensureLocalApiAuthToken();
+    }
     if (_storage.localApiServerEnabled) {
       await start();
     }
     return this;
   }
 
-  Future<void> start({int? requestedPort}) async {
+  Future<bool> start({int? requestedPort, bool forceRestart = false}) {
+    return _runSerialized(
+      () => _startImpl(
+        requestedPort: requestedPort,
+        forceRestart: forceRestart,
+      ),
+    );
+  }
+
+  Future<bool> _startImpl({
+    int? requestedPort,
+    bool forceRestart = false,
+  }) async {
     final nextPort = _normalizePort(requestedPort ?? port.value);
-    if (isRunning.value && nextPort == port.value) return;
-    if (isRunning.value) {
-      await stop(persist: false);
+    final targetAddress = allInterfaces.value
+        ? InternetAddress.anyIPv4
+        : InternetAddress.loopbackIPv4;
+
+    if (!forceRestart &&
+        isRunning.value &&
+        nextPort == port.value &&
+        _boundAddress?.address == targetAddress.address) {
+      return true;
     }
 
     isStarting.value = true;
     errorMessage.value = '';
 
-    try {
-      final bindAddress = allInterfaces.value
-          ? InternetAddress.anyIPv4
-          : InternetAddress.loopbackIPv4;
+    final prevServer = _server;
+    final prevPort = port.value;
+    final prevAddr = _boundAddress;
+    if (isRunning.value && prevServer != null) {
+      await _stopImpl(persist: false);
+    }
 
-      _server = await HttpServer.bind(
-        bindAddress,
+    try {
+      if (isAuthRequired && authToken.value.isEmpty) {
+        authToken.value = _storage.ensureLocalApiAuthToken();
+      }
+      if (allInterfaces.value) {
+        _cachedDeviceIp = await getDeviceIp();
+      }
+
+      final server = await HttpServer.bind(
+        targetAddress,
         nextPort,
         shared: false,
       );
+      _server = server;
+      _boundAddress = targetAddress;
       port.value = nextPort;
       _storage.localApiServerPort = nextPort;
       _storage.localApiServerEnabled = true;
@@ -71,33 +174,70 @@ class LocalApiServerService extends GetxService {
 
       try {
         final wakelockService = Get.find<WakelockService>();
-        await wakelockService.enableForInference();
-      } catch (_) {}
+        await wakelockService.enableForInference(
+          modelName: 'Local API Server',
+          holder: _wakelockHolder,
+        );
+      } catch (e) {
+        _logWarn('Failed to acquire wakelock for Local API: $e');
+      }
 
-      unawaited(
-        _server!
-            .listen(
-              _handleRequest,
-              onError: (Object error) {
-                errorMessage.value = error.toString();
-              },
-            )
-            .asFuture<void>(),
-      );
+      _attachListener(server);
+      return true;
     } catch (e) {
       _server = null;
+      _boundAddress = null;
       isRunning.value = false;
       errorMessage.value = e.toString();
-      // Do not rethrow here, so that app initialization can continue 
-      // even if the local API server fails to bind.
+      _logError('Failed to start Local API on $host:$nextPort: $e');
+
+      // Best-effort restore previous working server if switching port/interface failed.
+      if (prevServer != null &&
+          prevAddr != null &&
+          (prevPort != nextPort || prevAddr.address != targetAddress.address)) {
+        try {
+          final restored = await HttpServer.bind(prevAddr, prevPort, shared: false);
+          _server = restored;
+          _boundAddress = prevAddr;
+          port.value = prevPort;
+          isRunning.value = true;
+          _attachListener(restored);
+          try {
+            final wakelockService = Get.find<WakelockService>();
+            await wakelockService.enableForInference(
+              modelName: 'Local API Server',
+              holder: _wakelockHolder,
+            );
+          } catch (wakelockErr) {
+            _logWarn('Failed to re-acquire wakelock on restore: $wakelockErr');
+          }
+        } catch (restoreErr) {
+          _logError('Failed to restore previous Local API listener: $restoreErr');
+        }
+      }
+      return false;
     } finally {
       isStarting.value = false;
     }
   }
 
-  Future<void> stop({bool persist = true}) async {
+  Future<void> stop({bool persist = true}) {
+    return _runSerialized(() => _stopImpl(persist: persist));
+  }
+
+  Future<void> _stopImpl({bool persist = true}) async {
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      try {
+        await sub.cancel();
+      } catch (e) {
+        _logWarn('Error cancelling Local API listener subscription: $e');
+      }
+    }
     final server = _server;
     _server = null;
+    _boundAddress = null;
     if (server != null) {
       await server.close(force: true);
     }
@@ -107,26 +247,79 @@ class LocalApiServerService extends GetxService {
     }
     try {
       final wakelockService = Get.find<WakelockService>();
-      await wakelockService.disable();
-    } catch (_) {}
-  }
-
-  Future<void> setPort(int nextPort) async {
-    final normalized = _normalizePort(nextPort);
-    port.value = normalized;
-    _storage.localApiServerPort = normalized;
-    if (isRunning.value) {
-      await start(requestedPort: normalized);
+      await wakelockService.disable(holder: _wakelockHolder);
+    } catch (e) {
+      _logWarn('Failed to release wakelock for Local API: $e');
     }
   }
 
-  Future<void> setAllInterfaces(bool value) async {
-    allInterfaces.value = value;
-    _storage.localApiAllInterfaces = value;
-    if (isRunning.value) {
-      // Restart with new binding
-      await start();
+  Future<bool> setPort(int nextPort) {
+    return _runSerialized(() async {
+      if (nextPort < 1024 || nextPort > 65535) {
+        errorMessage.value = 'Port must be between 1024 and 65535.';
+        return false;
+      }
+      if (!isRunning.value) {
+        port.value = nextPort;
+        _storage.localApiServerPort = nextPort;
+        errorMessage.value = '';
+        return true;
+      }
+      final prevPort = port.value;
+      final ok = await _startImpl(requestedPort: nextPort, forceRestart: true);
+      if (!ok || !isRunning.value || port.value != nextPort) {
+        port.value = prevPort;
+        _storage.localApiServerPort = prevPort;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  Future<bool> setAllInterfaces(bool value) {
+    return _runSerialized(() async {
+      final prev = allInterfaces.value;
+      allInterfaces.value = value;
+      if (value && authToken.value.isEmpty) {
+        authToken.value = _storage.ensureLocalApiAuthToken();
+      }
+      if (value) {
+        _cachedDeviceIp = await getDeviceIp();
+      }
+      if (isRunning.value) {
+        final expectedAddr = value
+            ? InternetAddress.anyIPv4.address
+            : InternetAddress.loopbackIPv4.address;
+        final ok = await _startImpl(forceRestart: true);
+        if (!ok ||
+            !isRunning.value ||
+            _boundAddress?.address != expectedAddr) {
+          allInterfaces.value = prev;
+          return false;
+        }
+      }
+      _storage.localApiAllInterfaces = value;
+      return true;
+    });
+  }
+
+  void setAuthEnabled(bool value) {
+    authEnabled.value = value;
+    _storage.localApiAuthEnabled = value;
+    if (value && authToken.value.isEmpty) {
+      authToken.value = _storage.ensureLocalApiAuthToken();
     }
+  }
+
+  String regenerateAuthToken() {
+    final token = _storage.regenerateLocalApiAuthToken();
+    authToken.value = token;
+    return token;
+  }
+
+  void setAllowedOrigins(String value) {
+    allowedOrigins.value = value.trim();
+    _storage.localApiAllowedOrigins = allowedOrigins.value;
   }
 
   /// Get the device's local network IP address.
@@ -139,11 +332,14 @@ class LocalApiServerService extends GetxService {
       for (final iface in interfaces) {
         for (final addr in iface.addresses) {
           if (!addr.isLoopback) {
+            _cachedDeviceIp = addr.address;
             return addr.address;
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      _logWarn('Failed to determine device IP: $e');
+    }
     return null;
   }
 
@@ -152,12 +348,56 @@ class LocalApiServerService extends GetxService {
     return value;
   }
 
+  /// Fixed-length SHA-256 constant-time comparison to avoid timing side
+  /// channels on bearer tokens and token lengths.
+  static bool constantTimeEquals(String a, String b) {
+    final aDigest = sha256.convert(utf8.encode(a)).bytes;
+    final bDigest = sha256.convert(utf8.encode(b)).bytes;
+    int diff = 0;
+    for (int i = 0; i < aDigest.length; i++) {
+      diff |= aDigest[i] ^ bDigest[i];
+    }
+    return diff == 0;
+  }
+
+  bool _isValidLoopbackHost(HttpRequest request) {
+    if (allInterfaces.value) return true;
+    final hostHeader = request.headers.value(HttpHeaders.hostHeader);
+    if (hostHeader == null || hostHeader.trim().isEmpty) return false;
+    final normalized = hostHeader.trim().toLowerCase();
+    final p = port.value;
+    return normalized == '127.0.0.1:$p' ||
+        normalized == 'localhost:$p' ||
+        normalized == '[::1]:$p';
+  }
+
+  bool _isAuthorized(HttpRequest request) {
+    if (!isAuthRequired) return true;
+    final expected = authToken.value;
+    if (expected.isEmpty) return false;
+    final header = request.headers.value(HttpHeaders.authorizationHeader);
+    if (header == null || !header.startsWith('Bearer ')) return false;
+    final supplied = header.substring(7).trim();
+    return constantTimeEquals(supplied, expected);
+  }
+
   Future<void> _handleRequest(HttpRequest request) async {
-    _applyCorsHeaders(request.response);
+    _applyCorsHeaders(request, request.response);
+
+    if (!_isValidLoopbackHost(request)) {
+      await _writeError(
+        request.response,
+        HttpStatus.forbidden,
+        'Invalid Host header for loopback API server.',
+        type: 'invalid_request_error',
+        code: 'invalid_host',
+      );
+      return;
+    }
 
     if (request.method == 'OPTIONS') {
       request.response.statusCode = HttpStatus.noContent;
-      await request.response.close();
+      await _safeClose(request.response);
       return;
     }
 
@@ -165,6 +405,17 @@ class LocalApiServerService extends GetxService {
       final path = request.uri.path;
       if (request.method == 'GET' && path == '/healthz') {
         await _writeJson(request.response, _healthJson());
+        return;
+      }
+
+      if (!_isAuthorized(request)) {
+        await _writeError(
+          request.response,
+          HttpStatus.unauthorized,
+          'Missing or invalid API key. Pass Authorization: Bearer <token>.',
+          type: 'authentication_error',
+          code: 'invalid_api_key',
+        );
         return;
       }
 
@@ -188,27 +439,37 @@ class LocalApiServerService extends GetxService {
     } on _OpenAiRequestException catch (e) {
       await _writeError(
         request.response,
-        HttpStatus.badRequest,
+        e.statusCode,
         e.message,
         type: 'invalid_request_error',
         param: e.param,
       );
     } catch (e) {
+      _logError('Unexpected error handling ${request.method} ${request.uri.path}: $e');
       await _writeError(
         request.response,
         HttpStatus.internalServerError,
-        'Unexpected server error: $e',
+        'Unexpected server error.',
         type: 'server_error',
       );
     }
   }
 
   Map<String, dynamic> _healthJson() {
+    if (isAuthRequired) {
+      return {
+        'status': 'ok',
+        'ready': hasLoadedModel,
+        'busy': isBusy,
+        'auth_required': true,
+      };
+    }
     return {
       'status': 'ok',
       'ready': hasLoadedModel,
       'model': hasLoadedModel ? modelId : null,
       'busy': isBusy,
+      'auth_required': false,
       'host': host,
       'port': port.value,
       'base_url': baseUrl,
@@ -222,7 +483,7 @@ class LocalApiServerService extends GetxService {
               'id': modelId,
               'object': 'model',
               'created': 0,
-              'owned_by': 'uncensored-local-ai',
+              'owned_by': 'ownmind',
             },
           ]
         : <Map<String, dynamic>>[];
@@ -235,7 +496,7 @@ class LocalApiServerService extends GetxService {
       await _writeError(
         request.response,
         HttpStatus.serviceUnavailable,
-        'No model loaded. Load a model in Uncensored Local AI first.',
+        'No model loaded. Load a model in OwnMind first.',
         type: 'invalid_request_error',
         code: 'model_not_loaded',
       );
@@ -253,33 +514,87 @@ class LocalApiServerService extends GetxService {
       return;
     }
 
-    final body = await _readJsonObject(request);
-    final chatRequest = _parseChatCompletionRequest(body);
+    // Acquire lock BEFORE awaiting body read to eliminate TOCTOU race.
+    _requestInFlight = true;
+    try {
+      final body = await _readJsonObject(request);
+      final chatRequest = _parseChatCompletionRequest(body);
 
-    if (chatRequest.stream) {
-      await _streamChatCompletion(request.response, chatRequest);
-      return;
+      if (chatRequest.stream) {
+        await _streamChatCompletion(request.response, chatRequest);
+        return;
+      }
+
+      final payload = await _createChatCompletion(
+        request.response,
+        chatRequest,
+      );
+      if (payload != null) {
+        await _writeJson(request.response, payload);
+      } else {
+        await _safeClose(request.response);
+      }
+    } finally {
+      _requestInFlight = false;
     }
-
-    await _writeJson(
-      request.response,
-      await _createChatCompletion(chatRequest),
-    );
   }
 
-  Future<Map<String, dynamic>> _createChatCompletion(
+  Future<Map<String, dynamic>?> _createChatCompletion(
+    HttpResponse response,
     _ChatCompletionRequest request,
   ) async {
     final created = _unixSeconds();
     final id = _completionId();
     final buffer = StringBuffer();
+    String finishReason = 'stop';
+    bool clientDisconnected = false;
+    bool streamFinished = false;
+    String? activeGenId;
 
-    await for (final token in _llm.generateChatCompletion(
-      messages: request.messages,
-      params: request.params,
-    )) {
-      buffer.write(token);
+    unawaited(
+      response.done.then((_) {
+        if (!streamFinished) {
+          clientDisconnected = true;
+          final genId = activeGenId;
+          if (genId != null) {
+            unawaited(_llm.stopGeneration(expectedGenerationId: genId));
+          }
+        }
+      }).catchError((Object e) {
+        if (!streamFinished) {
+          clientDisconnected = true;
+          _logWarn('Non-streaming client disconnected: $e');
+          final genId = activeGenId;
+          if (genId != null) {
+            unawaited(_llm.stopGeneration(expectedGenerationId: genId));
+          }
+        }
+      }),
+    );
+
+    try {
+      final stream = _llm.generateChatCompletionChunks(
+        messages: request.messages,
+        params: request.params,
+      );
+      scheduleMicrotask(() {
+        if (!streamFinished && activeGenId == null) {
+          activeGenId = _llm.activeGenerationId;
+        }
+      });
+      await for (final chunk in stream) {
+        activeGenId ??= _llm.activeGenerationId;
+        if (clientDisconnected) break;
+        if (chunk.finishReason != null && chunk.finishReason!.isNotEmpty) {
+          finishReason = chunk.finishReason!;
+        }
+        buffer.write(chunk.text);
+      }
+    } finally {
+      streamFinished = true;
     }
+
+    if (clientDisconnected) return null;
 
     final content = buffer.toString().trim();
     final usage = await _usageJson(request.messages, content);
@@ -293,7 +608,7 @@ class LocalApiServerService extends GetxService {
         {
           'index': 0,
           'message': {'role': 'assistant', 'content': content},
-          'finish_reason': 'stop',
+          'finish_reason': finishReason,
         },
       ],
       'usage': usage,
@@ -306,6 +621,28 @@ class LocalApiServerService extends GetxService {
   ) async {
     final created = _unixSeconds();
     final id = _completionId();
+    bool clientDisconnected = false;
+    bool streamFinished = false;
+    String? activeGenId;
+
+    void cancelIfActive() {
+      if (!streamFinished) {
+        clientDisconnected = true;
+        final genId = activeGenId;
+        if (genId != null) {
+          unawaited(_llm.stopGeneration(expectedGenerationId: genId));
+        }
+      }
+    }
+
+    unawaited(
+      response.done.then((_) {
+        cancelIfActive();
+      }).catchError((Object e) {
+        _logWarn('Streaming client disconnected: $e');
+        cancelIfActive();
+      }),
+    );
 
     response.statusCode = HttpStatus.ok;
     response.headers
@@ -313,47 +650,115 @@ class LocalApiServerService extends GetxService {
       ..set(HttpHeaders.cacheControlHeader, 'no-cache')
       ..set(HttpHeaders.connectionHeader, 'keep-alive');
 
-    void writeEvent(Map<String, dynamic> payload) {
-      response.write('data: ${jsonEncode(payload)}\n\n');
+    Future<bool> writeEvent(Map<String, dynamic> payload) async {
+      if (clientDisconnected) return false;
+      try {
+        response.write('data: ${jsonEncode(payload)}\n\n');
+        await response.flush();
+        return true;
+      } catch (e) {
+        _logWarn('Failed writing SSE chunk: $e');
+        clientDisconnected = true;
+        final genId = activeGenId;
+        if (!streamFinished && genId != null) {
+          await _llm.stopGeneration(expectedGenerationId: genId);
+        }
+        return false;
+      }
     }
 
-    writeEvent(
+    final ok = await writeEvent(
       _streamChunk(id: id, created: created, delta: {'role': 'assistant'}),
     );
+    if (!ok) {
+      streamFinished = true;
+      await _safeClose(response);
+      return;
+    }
+
+    String finishReason = 'stop';
+    final fullText = StringBuffer();
 
     try {
-      await for (final token in _llm.generateChatCompletion(
+      final stream = _llm.generateChatCompletionChunks(
         messages: request.messages,
         params: request.params,
-      )) {
-        if (token.isEmpty) continue;
-        writeEvent(
-          _streamChunk(id: id, created: created, delta: {'content': token}),
-        );
-      }
-
-      writeEvent(
-        _streamChunk(
-          id: id,
-          created: created,
-          delta: <String, dynamic>{},
-          finishReason: 'stop',
-        ),
       );
-      response.write('data: [DONE]\n\n');
-    } catch (e) {
-      writeEvent({
-        'error': {
-          'message': 'Model generation failed: $e',
-          'type': 'server_error',
-          'param': null,
-          'code': 'generation_failed',
-        },
+      scheduleMicrotask(() {
+        if (!streamFinished && activeGenId == null) {
+          activeGenId = _llm.activeGenerationId;
+        }
       });
-      response.write('data: [DONE]\n\n');
+      await for (final chunk in stream) {
+        activeGenId ??= _llm.activeGenerationId;
+        if (clientDisconnected) break;
+        if (chunk.finishReason != null && chunk.finishReason!.isNotEmpty) {
+          finishReason = chunk.finishReason!;
+        }
+        if (chunk.text.isEmpty) continue;
+        fullText.write(chunk.text);
+        final wrote = await writeEvent(
+          _streamChunk(
+            id: id,
+            created: created,
+            delta: {'content': chunk.text},
+          ),
+        );
+        if (!wrote) break;
+      }
+      // Mark stream finished immediately after await-for exits so late
+      // response.done callbacks cannot cancel a subsequent generation.
+      streamFinished = true;
+
+      if (!clientDisconnected) {
+        await writeEvent(
+          _streamChunk(
+            id: id,
+            created: created,
+            delta: <String, dynamic>{},
+            finishReason: finishReason,
+          ),
+        );
+        if (request.includeUsage) {
+          final usage = await _usageJson(request.messages, fullText.toString());
+          await writeEvent({
+            'id': id,
+            'object': 'chat.completion.chunk',
+            'created': created,
+            'model': modelId,
+            'choices': <Map<String, dynamic>>[],
+            'usage': usage,
+          });
+        }
+        response.write('data: [DONE]\n\n');
+        await response.flush();
+      }
+    } catch (e) {
+      streamFinished = true;
+      _logError('Streaming generation failed: $e');
+      if (!clientDisconnected) {
+        await writeEvent({
+          'error': {
+            'message': 'Model generation failed.',
+            'type': 'server_error',
+            'param': null,
+            'code': 'generation_failed',
+          },
+        });
+        try {
+          response.write('data: [DONE]\n\n');
+        } catch (_) {}
+      }
     } finally {
-      await response.close();
+      streamFinished = true;
+      await _safeClose(response);
     }
+  }
+
+  Future<void> _safeClose(HttpResponse response) async {
+    try {
+      await response.close();
+    } catch (_) {}
   }
 
   Map<String, dynamic> _streamChunk({
@@ -377,7 +782,7 @@ class LocalApiServerService extends GetxService {
     Map<String, dynamic> body,
   ) {
     if (body['tools'] is List && (body['tools'] as List).isNotEmpty) {
-      throw _OpenAiRequestException(
+      throw const _OpenAiRequestException(
         'Tool calling is not supported by this local API server yet.',
         param: 'tools',
       );
@@ -385,8 +790,14 @@ class LocalApiServerService extends GetxService {
 
     final rawMessages = body['messages'];
     if (rawMessages is! List || rawMessages.isEmpty) {
-      throw _OpenAiRequestException(
+      throw const _OpenAiRequestException(
         '`messages` must be a non-empty array.',
+        param: 'messages',
+      );
+    }
+    if (rawMessages.length > maxMessagesCount) {
+      throw const _OpenAiRequestException(
+        '`messages` array cannot contain more than $maxMessagesCount entries.',
         param: 'messages',
       );
     }
@@ -402,16 +813,34 @@ class LocalApiServerService extends GetxService {
     var params = const GenerationParams(penalty: 1.0, topP: 0.95, minP: 0.05);
 
     if (maxTokens != null) {
+      if (maxTokens < 1 || maxTokens > 32768) {
+        throw const _OpenAiRequestException(
+          '`max_tokens` must be between 1 and 32768.',
+          param: 'max_tokens',
+        );
+      }
       params = params.copyWith(maxTokens: maxTokens);
     }
 
     final temperature = _readDouble(body['temperature'], 'temperature');
     if (temperature != null) {
+      if (temperature < 0.0 || temperature > 2.0) {
+        throw const _OpenAiRequestException(
+          '`temperature` must be between 0.0 and 2.0.',
+          param: 'temperature',
+        );
+      }
       params = params.copyWith(temp: temperature);
     }
 
     final topP = _readDouble(body['top_p'], 'top_p');
     if (topP != null) {
+      if (topP <= 0.0 || topP > 1.0) {
+        throw const _OpenAiRequestException(
+          '`top_p` must be between 0.0 (exclusive) and 1.0.',
+          param: 'top_p',
+        );
+      }
       params = params.copyWith(topP: topP);
     }
 
@@ -425,22 +854,29 @@ class LocalApiServerService extends GetxService {
       params = params.copyWith(stopSequences: stops);
     }
 
+    bool includeUsage = false;
+    final streamOptions = body['stream_options'];
+    if (streamOptions is Map && streamOptions['include_usage'] is bool) {
+      includeUsage = streamOptions['include_usage'] as bool;
+    }
+
     return _ChatCompletionRequest(
       messages: messages,
       params: params,
       stream: _readBool(body['stream'], 'stream') ?? false,
+      includeUsage: includeUsage,
     );
   }
 
   LlamaChatMessage _parseMessage(Object? raw) {
     if (raw is! Map) {
-      throw _OpenAiRequestException('Each message must be an object.');
+      throw const _OpenAiRequestException('Each message must be an object.');
     }
 
     final roleRaw = raw['role'];
     final contentRaw = raw['content'];
     if (roleRaw is! String || roleRaw.trim().isEmpty) {
-      throw _OpenAiRequestException(
+      throw const _OpenAiRequestException(
         'Message role must be a non-empty string.',
         param: 'messages.role',
       );
@@ -452,9 +888,9 @@ class LocalApiServerService extends GetxService {
       'assistant' => LlamaChatRole.assistant,
       'tool' => LlamaChatRole.tool,
       _ => throw _OpenAiRequestException(
-        'Unsupported message role `$roleRaw`.',
-        param: 'messages.role',
-      ),
+          'Unsupported message role `$roleRaw`.',
+          param: 'messages.role',
+        ),
     };
 
     final content = _parseMessageContent(contentRaw);
@@ -468,7 +904,7 @@ class LocalApiServerService extends GetxService {
       final buffer = StringBuffer();
       for (final part in raw) {
         if (part is! Map) {
-          throw _OpenAiRequestException(
+          throw const _OpenAiRequestException(
             'Message content parts must be objects.',
           );
         }
@@ -476,7 +912,7 @@ class LocalApiServerService extends GetxService {
         if (type == 'text' && part['text'] is String) {
           buffer.write(part['text'] as String);
         } else {
-          throw _OpenAiRequestException(
+          throw const _OpenAiRequestException(
             'Only text message content is supported by this local API server.',
             param: 'messages.content',
           );
@@ -484,7 +920,7 @@ class LocalApiServerService extends GetxService {
       }
       return buffer.toString();
     }
-    throw _OpenAiRequestException(
+    throw const _OpenAiRequestException(
       'Message content must be a string or text content parts.',
       param: 'messages.content',
     );
@@ -494,9 +930,15 @@ class LocalApiServerService extends GetxService {
     if (raw == null) return const [];
     if (raw is String) return [raw];
     if (raw is List && raw.every((item) => item is String)) {
+      if (raw.length > maxStopSequences) {
+        throw const _OpenAiRequestException(
+          '`stop` array cannot contain more than $maxStopSequences sequences.',
+          param: 'stop',
+        );
+      }
       return raw.cast<String>();
     }
-    throw _OpenAiRequestException(
+    throw const _OpenAiRequestException(
       '`stop` must be a string or an array of strings.',
       param: 'stop',
     );
@@ -521,15 +963,52 @@ class LocalApiServerService extends GetxService {
   }
 
   Future<Map<String, dynamic>> _readJsonObject(HttpRequest request) async {
+    final declaredLength = request.contentLength;
+    if (declaredLength > maxRequestBodyBytes) {
+      throw const _OpenAiRequestException(
+        'Request body exceeds maximum allowed size (2 MB).',
+        statusCode: HttpStatus.requestEntityTooLarge,
+      );
+    }
+
+    final bytes = BytesBuilder(copy: false);
+    final deadline = DateTime.now().add(bodyReadTimeout);
     try {
-      final raw = await utf8.decoder.bind(request).join();
+      final stream = request.timeout(
+        bodyReadTimeout,
+        onTimeout: (sink) => sink.addError(
+          TimeoutException('Request body read timed out.'),
+        ),
+      );
+      await for (final chunk in stream) {
+        if (DateTime.now().isAfter(deadline)) {
+          throw TimeoutException('Request body read timed out.');
+        }
+        bytes.add(chunk);
+        if (bytes.length > maxRequestBodyBytes) {
+          throw const _OpenAiRequestException(
+            'Request body exceeds maximum allowed size (2 MB).',
+            statusCode: HttpStatus.requestEntityTooLarge,
+          );
+        }
+      }
+    } on TimeoutException {
+      _logWarn('Request body read timed out after ${bodyReadTimeout.inSeconds}s.');
+      throw const _OpenAiRequestException(
+        'Request body read timed out.',
+        statusCode: HttpStatus.requestTimeout,
+      );
+    }
+
+    try {
+      final raw = utf8.decode(bytes.takeBytes());
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) return decoded;
       if (decoded is Map) return Map<String, dynamic>.from(decoded);
     } catch (_) {
-      throw _OpenAiRequestException('Request body must be valid JSON.');
+      throw const _OpenAiRequestException('Request body must be valid JSON.');
     }
-    throw _OpenAiRequestException('Request body must be a JSON object.');
+    throw const _OpenAiRequestException('Request body must be a JSON object.');
   }
 
   Future<Map<String, int>> _usageJson(
@@ -572,19 +1051,41 @@ class LocalApiServerService extends GetxService {
     }, statusCode: statusCode);
   }
 
-  void _applyCorsHeaders(HttpResponse response) {
-    response.headers
-      ..set(HttpHeaders.accessControlAllowOriginHeader, '*')
-      ..set(HttpHeaders.accessControlAllowMethodsHeader, 'GET, POST, OPTIONS')
-      ..set(
-        HttpHeaders.accessControlAllowHeadersHeader,
-        'authorization, content-type',
-      );
+  /// Applies CORS strictly only for explicitly configured origins (no blind `*`).
+  void _applyCorsHeaders(HttpRequest request, HttpResponse response) {
+    final rawAllowed = allowedOrigins.value.trim();
+    if (rawAllowed.isEmpty) return;
+
+    final origin = request.headers.value('origin');
+    if (origin == null || origin.isEmpty) return;
+
+    final allowedSet = rawAllowed
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+
+    if (allowedSet.contains(origin)) {
+      response.headers
+        ..set(HttpHeaders.accessControlAllowOriginHeader, origin)
+        ..set(HttpHeaders.varyHeader, 'Origin')
+        ..set(HttpHeaders.accessControlAllowMethodsHeader, 'GET, POST, OPTIONS')
+        ..set(
+          HttpHeaders.accessControlAllowHeadersHeader,
+          'authorization, content-type',
+        );
+    }
   }
 
   int _unixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-  String _completionId() => 'chatcmpl-${DateTime.now().microsecondsSinceEpoch}';
+  String _completionId() {
+    final rng = Random.secure();
+    final suffix = List<int>.generate(6, (_) => rng.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return 'chatcmpl-${DateTime.now().microsecondsSinceEpoch}-$suffix';
+  }
 
   @override
   Future<void> onClose() async {
@@ -597,17 +1098,24 @@ class _ChatCompletionRequest {
   final List<LlamaChatMessage> messages;
   final GenerationParams params;
   final bool stream;
+  final bool includeUsage;
 
   const _ChatCompletionRequest({
     required this.messages,
     required this.params,
     required this.stream,
+    required this.includeUsage,
   });
 }
 
 class _OpenAiRequestException implements Exception {
   final String message;
   final String? param;
+  final int statusCode;
 
-  const _OpenAiRequestException(this.message, {this.param});
+  const _OpenAiRequestException(
+    this.message, {
+    this.param,
+    this.statusCode = HttpStatus.badRequest,
+  });
 }

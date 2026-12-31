@@ -1,44 +1,255 @@
-name: Build APK (Spanish Translation)
+name: CI & Android Release APK
 
 on:
-  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
   push:
-    branches: [ main, spanish-translation, traduccion-al-espanol ]
+    branches: [ main, feat/audit-fixes-edge-engine ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  verify:
+    name: Analyze & Test
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - name: Setup Java JDK
-        uses: actions/setup-java@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+  build-android:
+    name: Build Signed Android APK (arm64-v8a)
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      signing_configured: ${{ steps.signing.outputs.configured }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Java 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
         with:
+          flutter-version: '3.44.6'
           channel: 'stable'
           cache: true
 
-      - name: Get dependencies
+      - name: Install dependencies
         run: flutter pub get
 
-      - name: Build APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Check signing secrets availability
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Production signing secrets detected."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Production signing secrets are missing. Building unsigned/debug-flagged CI smoke check only (not release-grade)."
+          fi
 
-      - name: List build outputs
-        if: always()
-        run: find build -name "*.apk" 2>/dev/null || echo "No APK found"
+      - name: Decode temporary release keystore
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ownmind-release.jks"
+          chmod 600 "$RUNNER_TEMP/ownmind-release.jks"
 
-      - name: Upload APK artifact
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Build Android APK (arm64-v8a)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.configured == 'true' && format('{0}/ownmind-release.jks', runner.temp) || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ALLOW_DEBUG_SIGNING_FOR_RELEASE: ${{ steps.signing.outputs.configured == 'true' && 'false' || 'true' }}
+        run: |
+          # CI is pinned to Flutter 3.44.6 (Dart 3.12.2) to match Gradle 8.14 / AGP 8.11.1 / KGP 2.2.20.
+          flutter build apk --release --target-platform android-arm64
+
+      - name: Verify APK signature & generate SHA-256 checksum
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1 || true)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+          echo "$CERT_INFO"
+          SIGNER_SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/{if (!f) {v=$NF; f=1}} END {print v}')
+          SIGNER_SHA1=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-1 digest/{if (!f) {v=$NF; f=1}} END {print v}')
+          if [ -z "$SIGNER_SHA256" ] || [ -z "$SIGNER_SHA1" ]; then
+            echo "::error::Failed to extract signing certificate SHA-256/SHA-1 digests from apksigner output"
+            exit 1
+          fi
+
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -type f -name zipalign | sort -V | tail -n1 || true)
+          if [ -n "$ZIPALIGN" ] && [ -x "$ZIPALIGN" ]; then
+            echo "Checking 16 KB page alignment with $ZIPALIGN..."
+            if ZIPALIGN_OUT=$("$ZIPALIGN" -c -P 16 -v 4 "$APK" 2>&1); then
+              printf '%s\n' "$ZIPALIGN_OUT" | tail -n 5
+              echo "zipalign 16 KB page alignment check: PASS"
+            elif printf '%s\n' "$ZIPALIGN_OUT" | grep -qiE "invalid option|unknown option|unrecognized option|usage:"; then
+              echo "::warning::zipalign at $ZIPALIGN does not support -P 16; falling back to 4-byte alignment check."
+              printf '%s\n' "$ZIPALIGN_OUT" | head -n 5
+              ZIPALIGN4_OUT=$("$ZIPALIGN" -c -v 4 "$APK" 2>&1)
+              printf '%s\n' "$ZIPALIGN4_OUT" | tail -n 5
+            else
+              printf '%s\n' "$ZIPALIGN_OUT" | tail -n 20
+              echo "::warning::zipalign -c -P 16 reported non-16KB alignment (Android 15/16 compatibility warning)."
+            fi
+          else
+            echo "::warning::zipalign not found under $ANDROID_HOME/build-tools; skipping 16 KB page alignment check."
+          fi
+
+          sha256sum "$APK" | tee "${APK}.sha256"
+
+      - name: Remove temporary keystore
+        if: always() && steps.signing.outputs.configured == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/ownmind-release.jks" ]; then
+            shred -u "$RUNNER_TEMP/ownmind-release.jks" || rm -f "$RUNNER_TEMP/ownmind-release.jks"
+          fi
+
+      - name: Upload APK & checksum artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: app-arm64-v8a-release-spanish
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: warn
+          name: ${{ steps.signing.outputs.configured == 'true' && 'ownmind-arm64-v8a-release-signed' || 'ownmind-arm64-v8a-smoke-debug-signed' }}
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-release.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-android
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build-android.outputs.signing_configured == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ownmind-arm64-v8a-release-signed
+          path: dist
+
+      - name: Rename asset, verify checksum & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          APK_NAME="OwnMind-${TAG}-arm64-v8a.apk"
+          mv dist/app-release.apk "dist/${APK_NAME}"
+          EXPECTED_SUM=$(awk '{print $1}' dist/app-release.apk.sha256)
+          ACTUAL_SUM=$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')
+          test "$EXPECTED_SUM" = "$ACTUAL_SUM"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256" && sha256sum -c "${APK_NAME}.sha256")
+          SIZE_BYTES=$(stat -c '%s' "dist/${APK_NAME}")
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1 || true)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "dist/${APK_NAME}")
+          echo "$CERT_INFO"
+          SIGNER_SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/{if (!f) {v=$NF; f=1}} END {print v}')
+          SIGNER_SHA1=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-1 digest/{if (!f) {v=$NF; f=1}} END {print v}')
+          if [ -z "$SIGNER_SHA256" ] || [ -z "$SIGNER_SHA1" ]; then
+            echo "::error::Failed to extract signing certificate SHA-256/SHA-1 digests from apksigner output"
+            exit 1
+          fi
+
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## OwnMind ${TAG} — Edge Engine Update
+
+          Production-signed \`arm64-v8a\` Android release built via GitHub Actions from commit \`${COMMIT_SHA}\`.
+
+          > **Update Continuity Warning:** This APK is signed with a new RSA-4096 production release key owned by \`${GITHUB_REPOSITORY}\` (different from upstream \`techjarves/Uncensored-Local-AI-Multiplatform\`). Android will not allow an in-place upgrade over an upstream build — uninstall the previous APK first (back up any chats/models you want to keep).
+
+          ### Highlights
+          - **Unified \`InferenceEngine\` & Experimental Edge Engine:** \`InferenceEngine\` contract, pure-Dart \`GgufInspector\` (quantization, architecture, MoE metadata detection, RAM estimator), and conservative \`Edge\` profile over \`llamadart 0.6.10\` with Settings UI and honest capability telemetry.
+          - **Honest Limitation:** Native Smolmaxxing \`O_DIRECT\` MoE expert paging and custom ARM64 kernels are **not** linked in this build (\`supportsMoeExpertPaging: false\`, \`supportsWeightStreaming: false\`, \`supportsCustomArm64Kernels: false\`, \`supportsThreadPinning: false\`, \`supportsKvCacheQuantization: false\`, \`supportsRepackFlashCache: false\`). Memory-mapped weights (\`use_mmap=true\`), MoE metadata detection, conservative Edge tuning, and CPU-only offload guard (in Edge mode) **are** active.
+          - **Security Hardening:** Hardened \`LocalApiServerService\` (auth, CORS, request size limits, TOCTOU guards, parameter bounds, \`/healthz\` redaction), hardened \`ModelManager\` downloads and log redaction, and hardened \`AndroidManifest.xml\` + loopback-only \`network_security_config.xml\` (\`minSdk=24\`).
+          - **Stability, Persistence & CI:** Fixed Hive persistence bugs (including Delete All Chats), concurrency/stop races, model load mutex, ref-counted wakelock, UI contrast, leaks, and fail-closed Gradle production signing pinned to Flutter \`3.44.6\` (Gradle \`8.14.0\` / AGP \`8.11.1\` / KGP \`2.2.20\`) with Jetifier enabled for \`disable_battery_optimization 1.1.2\`.
+          - **Repo Hygiene:** Removed legacy \`.github/workflows/spanish_translation_files.zip\` and stray \`test.cpp\`; added MIT \`LICENSE\`.
+
+          ### Assets & Verification
+          | Asset | Size | SHA-256 |
+          |---|---|---|
+          | \`${APK_NAME}\` | \`${SIZE_BYTES}\` bytes | \`${ACTUAL_SUM}\` |
+          | \`${APK_NAME}.sha256\` | checksum file | verifies \`${APK_NAME}\` |
+
+          - **Package:** \`com.portableai.portable_ai_flutter\` (\`minSdk=24\`, \`targetSdk=36\`, \`arm64-v8a\`)
+          - **Signing Certificate (verified via \`apksigner\`):**
+            - **SHA-256:** \`${SIGNER_SHA256}\`
+            - **SHA-1:** \`${SIGNER_SHA1}\`
+          - **CI Run:** ${RUN_URL} (\`flutter analyze --no-fatal-infos\`, all automated unit & widget tests passed, signed APK verification)
+
+          Verify locally after download:
+          \`\`\`bash
+          sha256sum -c ${APK_NAME}.sha256
+          apksigner verify --verbose --print-certs ${APK_NAME}
+          \`\`\`
+
+          ### Known Caveats
+          - Physical-device / emulator runtime launch testing and real-world \`Standard\` vs \`Edge\` throughput benchmarks were **not** executed in CI/VM (\`adb devices -l\` empty). Please test on your \`arm64-v8a\` device before broad distribution.
+          EOF
+
+          gh release create "$TAG" \
+            "dist/${APK_NAME}" \
+            "dist/${APK_NAME}.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "OwnMind ${TAG} — Edge Engine Update" \
+            --notes-file dist/RELEASE_NOTES.md
+

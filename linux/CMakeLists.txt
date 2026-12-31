@@ -2,10 +2,6 @@
 cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
-# Add missing C++ include paths for clang++ on Pop!_OS 24.04
-include_directories(SYSTEM /usr/include/c++/13)
-include_directories(SYSTEM /usr/include/x86_64-linux-gnu/c++/13)
-
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "portable_ai_flutter")
@@ -48,6 +44,13 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
   target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${TARGET} PRIVATE
+      -fstack-protector-strong
+      "$<$<CONFIG:Release>:-U_FORTIFY_SOURCE>"
+      "$<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>")
+    target_link_options(${TARGET} PRIVATE -Wl,-z,relro,-z,now)
+  endif()
 endfunction()
 
 # Flutter library and tool build rules.
