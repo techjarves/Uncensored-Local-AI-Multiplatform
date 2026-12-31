@@ -4,11 +4,12 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:get/get.dart';
 
 import '../controllers/chat_controller.dart';
+import '../controllers/model_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../models/message_model.dart';
 import '../services/llm_service.dart';
 import '../theme/app_colors.dart';
-import 'typing_indicator.dart';
+import 'ownmind_face.dart';
 
 class ChatBubble extends StatelessWidget {
   final MessageModel message;
@@ -26,6 +27,35 @@ class ChatBubble extends StatelessWidget {
     this.isStreaming = false,
   });
 
+  OwnMindFacePack _currentFacePack() {
+    if (Get.isRegistered<ThemeController>()) {
+      return Get.find<ThemeController>().facePack.value;
+    }
+    return OwnMindFacePack.capsule;
+  }
+
+  OwnMindThinkingStyle _currentThinkingStyle() {
+    if (Get.isRegistered<ThemeController>()) {
+      return Get.find<ThemeController>().thinkingStyle.value;
+    }
+    return OwnMindThinkingStyle.matrixSweep;
+  }
+
+  String _activeModelLabel() {
+    if (Get.isRegistered<LlmService>()) {
+      final llm = Get.find<LlmService>();
+      final fname = llm.loadedModelFilename;
+      if (fname.isNotEmpty) {
+        if (Get.isRegistered<ModelController>()) {
+          final info = Get.find<ModelController>().getModelInfo(fname);
+          if (info != null && info.name.isNotEmpty) return info.name;
+        }
+        return fname.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), '');
+      }
+    }
+    return 'OwnMind';
+  }
+
   @override
   Widget build(BuildContext context) {
     // Hide completely empty non-streaming assistant bubbles.
@@ -37,67 +67,56 @@ class ChatBubble extends StatelessWidget {
     final isSmall = MediaQuery.of(context).size.width < 600;
     final hPad = isSmall ? 16.0 : 24.0;
 
-    return Container(
-      width: double.infinity,
-      color: isUser ? Colors.transparent : context.bgMsgAi,
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Avatar
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: isUser ? context.textM : ThemeController.accentButtonFill,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(
-              isUser ? Icons.person_rounded : Icons.bolt_rounded,
-              size: 16,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(width: 14),
+    if (isUser) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 6),
+        child: _buildUserBubble(context),
+      );
+    }
 
-          // Content
-          Expanded(
-            child: isUser
-                ? _buildUserContent(context)
-                : isStreaming
-                    ? _buildStreamingAssistantContent(context)
-                    : _buildAssistantContent(
-                        context,
-                        message.content,
-                        isCurrentlyStreaming: false,
-                      ),
-          ),
-        ],
-      ),
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 14),
+      child: isStreaming
+          ? _buildStreamingAssistantContent(context)
+          : _buildAssistantContent(
+              context,
+              message.content,
+              isCurrentlyStreaming: false,
+            ),
     );
   }
 
-  Widget _buildUserContent(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: SelectableText(
-            message.content,
-            style: TextStyle(
-              fontSize: 15,
-              color: context.text,
-              height: 1.6,
-            ),
-          ),
+  Widget _buildUserBubble(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.80,
         ),
-        if (message.content.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: _copyButton(context, message.content),
-          ),
-      ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              decoration: BoxDecoration(
+                color: context.bgMsgUser,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: SelectableText(
+                message.content,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: context.text,
+                  height: 1.5,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ),
+            if (message.content.isNotEmpty)
+              _copyButton(context, message.content, compact: true),
+          ],
+        ),
+      ),
     );
   }
 
@@ -114,11 +133,32 @@ class ChatBubble extends StatelessWidget {
       final live = chatCtrl.streamingText.value;
       final content = live.isNotEmpty ? live : message.content;
       if (content.isEmpty) {
-        return const Padding(
-          padding: EdgeInsets.only(top: 6),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: TypingIndicator(),
+        final hasTheme = Get.isRegistered<ThemeController>();
+        if (hasTheme) {
+          final themeCtrl = Get.find<ThemeController>();
+          return Obx(
+            () => Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              child: OwnMindThinkingIndicator(
+                label: 'Thinking…',
+                style: themeCtrl.thinkingStyle.value,
+                facePack: themeCtrl.facePack.value,
+                mood: OwnMindFaceMood.thinking,
+                size: 26,
+                color: context.text,
+              ),
+            ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 4),
+          child: OwnMindThinkingIndicator(
+            label: 'Thinking…',
+            style: _currentThinkingStyle(),
+            facePack: _currentFacePack(),
+            mood: OwnMindFaceMood.thinking,
+            size: 26,
+            color: context.text,
           ),
         );
       }
@@ -130,6 +170,54 @@ class ChatBubble extends StatelessWidget {
     });
   }
 
+  Widget _buildAssistantHeader(
+    BuildContext context, {
+    required bool isCurrentlyStreaming,
+  }) {
+    final modelName = _activeModelLabel();
+    final hasTheme = Get.isRegistered<ThemeController>();
+
+    Widget buildFace(OwnMindFacePack pack) {
+      return OwnMindFace(
+        size: 18,
+        mood: isCurrentlyStreaming
+            ? OwnMindFaceMood.streaming
+            : OwnMindFaceMood.idle,
+        pack: pack,
+        color: context.text,
+        backgroundColor: context.bgCard,
+        borderColor: context.text.withValues(alpha: 0.72),
+        animate: isCurrentlyStreaming,
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          if (hasTheme)
+            Obx(() => buildFace(Get.find<ThemeController>().facePack.value))
+          else
+            buildFace(_currentFacePack()),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              modelName,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: context.textM,
+                letterSpacing: -0.1,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAssistantContent(
     BuildContext context,
     String content, {
@@ -137,103 +225,114 @@ class ChatBubble extends StatelessWidget {
   }) {
     final muted = ThemeController.mutedText(context);
     final codeBlockBg =
-        context.isDark ? const Color(0xFF1E1E2E) : const Color(0xFFF1F5F9);
+        context.isDark ? const Color(0xFF1A1D21) : const Color(0xFFF1F0EC);
     final codeInk =
-        context.isDark ? const Color(0xFFE6EDF3) : const Color(0xFF0F172A);
+        context.isDark ? const Color(0xFFF2F1EE) : const Color(0xFF141413);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: MarkdownBody(
-            data: content,
-            selectable: true,
-            onTapLink: (text, href, title) {
-              if (href == null || href.isEmpty) return;
-              Clipboard.setData(ClipboardData(text: href));
-              if (Get.context != null) {
-                Get.snackbar(
-                  'Link Copied (Offline Mode)',
-                  'OwnMind stays offline. URL copied to clipboard.',
-                  snackPosition: SnackPosition.BOTTOM,
-                  duration: const Duration(seconds: 2),
-                );
-              }
-            },
-            // Block remote image fetches to uphold strict offline privacy guarantees.
-            sizedImageBuilder: (config) => Text(
-              config.alt ?? config.uri.toString(),
-              style: TextStyle(
-                fontSize: 13,
-                color: context.textM,
-                fontStyle: FontStyle.italic,
+        _buildAssistantHeader(
+          context,
+          isCurrentlyStreaming: isCurrentlyStreaming,
+        ),
+        MarkdownBody(
+          data: content,
+          selectable: true,
+          onTapLink: (text, href, title) {
+            if (href == null || href.isEmpty) return;
+            Clipboard.setData(ClipboardData(text: href));
+            if (Get.context != null) {
+              Get.snackbar(
+                'Link Copied (Offline Mode)',
+                'OwnMind stays offline. URL copied to clipboard.',
+                snackPosition: SnackPosition.BOTTOM,
+                duration: const Duration(seconds: 2),
+              );
+            }
+          },
+          // Block remote image fetches to uphold strict offline privacy guarantees.
+          sizedImageBuilder: (config) => Text(
+            config.alt ?? config.uri.toString(),
+            style: TextStyle(
+              fontSize: 13,
+              color: context.textM,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+          styleSheet: MarkdownStyleSheet(
+            p: TextStyle(
+              fontSize: 15.2,
+              color: context.text,
+              height: 1.65,
+              letterSpacing: -0.1,
+            ),
+            h1: AppColors.serifStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w600,
+              color: context.text,
+              letterSpacing: -0.3,
+              height: 1.35,
+            ),
+            h2: AppColors.serifStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              color: context.text,
+              letterSpacing: -0.25,
+              height: 1.35,
+            ),
+            h3: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: context.text,
+              height: 1.4,
+            ),
+            strong: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: context.text,
+            ),
+            code: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 13,
+              color: codeInk,
+              backgroundColor: context.isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : const Color(0xFFECEAE4),
+            ),
+            codeblockDecoration: BoxDecoration(
+              color: codeBlockBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.border),
+            ),
+            codeblockPadding: const EdgeInsets.all(14),
+            blockquoteDecoration: BoxDecoration(
+              color: context.bgMsgUser,
+              border: Border(
+                left: BorderSide(color: context.textM, width: 2.5),
               ),
             ),
-            styleSheet: MarkdownStyleSheet(
-              p: TextStyle(fontSize: 15, color: context.text, height: 1.7),
-              h1: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: context.text,
-              ),
-              h2: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: context.text,
-              ),
-              h3: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: context.text,
-              ),
-              code: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 13,
-                color: codeInk,
-                backgroundColor: context.isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.black.withValues(alpha: 0.06),
-              ),
-              codeblockDecoration: BoxDecoration(
-                color: codeBlockBg,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: context.isDark
-                      ? Colors.white.withValues(alpha: 0.08)
-                      : context.border,
-                ),
-              ),
-              codeblockPadding: const EdgeInsets.all(14),
-              blockquoteDecoration: BoxDecoration(
-                color: AppColors.accent.withValues(alpha: 0.08),
-                border: const Border(
-                  left: BorderSide(color: AppColors.accent, width: 3),
-                ),
-              ),
-              blockquotePadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              listBullet: TextStyle(color: context.text),
-              tableHead: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: context.text,
-                fontSize: 14,
-              ),
-              tableBody: TextStyle(color: context.text, fontSize: 14),
-              tableBorder: TableBorder.all(color: context.border),
-              tableCellsPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              horizontalRuleDecoration: BoxDecoration(
-                border: Border(top: BorderSide(color: context.border)),
-              ),
+            blockquotePadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            listBullet: TextStyle(color: context.text),
+            tableHead: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: context.text,
+              fontSize: 14,
+            ),
+            tableBody: TextStyle(color: context.text, fontSize: 14),
+            tableBorder: TableBorder.all(color: context.border),
+            tableCellsPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            horizontalRuleDecoration: BoxDecoration(
+              border: Border(top: BorderSide(color: context.border)),
             ),
           ),
         ),
 
-        // Action row: Copy + Per-message speed
+        // Subtle action row: Copy + Per-message speed
         if (content.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.only(top: 4),
             child: Row(
               children: [
                 _copyButton(context, content),
@@ -248,7 +347,11 @@ class ChatBubble extends StatelessWidget {
     );
   }
 
-  Widget _copyButton(BuildContext context, String text) {
+  Widget _copyButton(
+    BuildContext context,
+    String text, {
+    bool compact = false,
+  }) {
     return Semantics(
       button: true,
       label: 'Copy message',
@@ -268,16 +371,25 @@ class ChatBubble extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 10,
+              vertical: 10,
+            ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.copy_rounded, size: 15, color: context.textM),
-                const SizedBox(width: 6),
-                Text(
-                  'Copy',
-                  style: TextStyle(fontSize: 12, color: context.textM),
-                ),
+                Icon(Icons.copy_rounded, size: 14, color: context.textD),
+                if (!compact) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    'Copy',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.textD,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -299,11 +411,15 @@ class ChatBubble extends StatelessWidget {
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.speed_rounded, size: 14, color: muted),
+            Icon(Icons.speed_rounded, size: 13.5, color: muted),
             const SizedBox(width: 4),
             Text(
               '${speed.toStringAsFixed(1)} t/s',
-              style: TextStyle(fontSize: 12, color: muted),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: muted,
+                fontFamily: 'monospace',
+              ),
             ),
           ],
         );
@@ -320,11 +436,15 @@ class ChatBubble extends StatelessWidget {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.speed_rounded, size: 14, color: muted),
+          Icon(Icons.speed_rounded, size: 13.5, color: muted),
           const SizedBox(width: 4),
           Text(
             '${speed.toStringAsFixed(1)} t/s',
-            style: TextStyle(fontSize: 12, color: muted),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: muted,
+              fontFamily: 'monospace',
+            ),
           ),
         ],
       );

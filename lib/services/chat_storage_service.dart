@@ -284,4 +284,22 @@ class ChatStorageService extends GetxService {
 
   set edgeMicroBatchSize(int value) =>
       _putSetting('edge_micro_batch_size', value);
+
+  // ── Speed Profile & Visual Preferences ─────────────────────
+
+  SpeedProfile get speedProfile => SpeedProfile.fromStorage(
+        _readNullableString('speed_profile') ??
+            (engineType == EngineType.edge ? 'edge' : 'balanced'),
+      );
+
+  set speedProfile(SpeedProfile value) =>
+      _putSetting('speed_profile', value.storageValue);
+
+  String get thinkingStyle => _readString('thinking_style', 'matrixSweep');
+
+  set thinkingStyle(String value) => _putSetting('thinking_style', value);
+
+  String get facePack => _readString('face_pack', 'capsule');
+
+  set facePack(String value) => _putSetting('face_pack', value);
 }

@@ -38,30 +38,52 @@ class _LogsScreenState extends State<LogsScreen> {
           Container(
             padding: EdgeInsets.only(
               top: MediaQuery.of(context).padding.top,
-              left: 4,
-              right: 4,
+              left: 12,
+              right: 12,
+              bottom: 8,
             ),
             decoration: BoxDecoration(
               color: context.bg,
               border: Border(
-                bottom: BorderSide(color: context.border, width: 0.5),
+                bottom: BorderSide(color: context.borderFaint, width: 1),
               ),
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 52),
               child: Row(
                 children: [
-                  IconButton(
-                    tooltip: 'Back',
-                    icon: Icon(Icons.arrow_back_rounded, color: context.text),
-                    onPressed: () => Get.back(),
+                  Tooltip(
+                    message: 'Back',
+                    child: Material(
+                      color: context.bgCard,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        onTap: () => Get.back(),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: context.border),
+                          ),
+                          child: Icon(
+                            Icons.arrow_back_rounded,
+                            size: 19,
+                            color: context.text,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   Text(
                     'App Logs',
-                    style: TextStyle(
-                      fontSize: 17,
+                    style: AppColors.serifStyle(
+                      fontSize: 22,
                       fontWeight: FontWeight.w600,
                       color: context.text,
+                      letterSpacing: -0.35,
                     ),
                   ),
                   const Spacer(),
@@ -91,7 +113,6 @@ class _LogsScreenState extends State<LogsScreen> {
                           : () => _confirmClear(context, logService),
                     );
                   }),
-                  const SizedBox(width: 4),
                 ],
               ),
             ),
@@ -122,7 +143,7 @@ class _LogsScreenState extends State<LogsScreen> {
                         }
                         return ListView(
                           scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
                           children: [
                             _chip(context, 'All (${logs.length})', 'ALL'),
                             _chip(context, 'Info ($infoCount)', 'INFO'),
@@ -144,7 +165,7 @@ class _LogsScreenState extends State<LogsScreen> {
                               children: [
                                 Icon(
                                   Icons.article_outlined,
-                                  size: 48,
+                                  size: 44,
                                   color: context.textD,
                                 ),
                                 const SizedBox(height: 12),
@@ -163,10 +184,7 @@ class _LogsScreenState extends State<LogsScreen> {
                         if (_activeFilter == 'ALL') {
                           final len = logs.length;
                           return ListView.builder(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                             itemCount: len,
                             itemBuilder: (context, index) => _LogTile(
                               entry: logs[len - 1 - index],
@@ -188,7 +206,7 @@ class _LogsScreenState extends State<LogsScreen> {
                               children: [
                                 Icon(
                                   Icons.filter_list_off_rounded,
-                                  size: 44,
+                                  size: 40,
                                   color: context.textD,
                                 ),
                                 const SizedBox(height: 12),
@@ -203,7 +221,10 @@ class _LogsScreenState extends State<LogsScreen> {
                                 TextButton(
                                   onPressed: () =>
                                       setState(() => _activeFilter = 'ALL'),
-                                  child: const Text('Show All Logs'),
+                                  child: Text(
+                                    'Show All Logs',
+                                    style: TextStyle(color: context.text),
+                                  ),
                                 ),
                               ],
                             ),
@@ -211,10 +232,7 @@ class _LogsScreenState extends State<LogsScreen> {
                         }
 
                         return ListView.builder(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                           itemCount: filteredIndices.length,
                           itemBuilder: (context, index) => _LogTile(
                             entry: logs[filteredIndices[index]],
@@ -236,9 +254,9 @@ class _LogsScreenState extends State<LogsScreen> {
               bottom: MediaQuery.of(context).padding.bottom + 12,
             ),
             decoration: BoxDecoration(
-              color: context.bgPanel,
+              color: context.bg,
               border: Border(
-                top: BorderSide(color: context.border, width: 0.5),
+                top: BorderSide(color: context.borderFaint, width: 1),
               ),
             ),
             child: Center(
@@ -251,14 +269,17 @@ class _LogsScreenState extends State<LogsScreen> {
                     return ElevatedButton.icon(
                       onPressed: empty ? null : () => _copyLogs(logService),
                       icon: const Icon(Icons.copy_all_rounded, size: 18),
-                      label: const Text('Copy Redacted Logs'),
+                      label: const Text(
+                        'Copy Redacted Logs',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.accentButtonFill,
-                        foregroundColor: Colors.white,
+                        backgroundColor: context.primaryFill,
+                        foregroundColor: context.onPrimaryFill,
                         elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        minimumSize: const Size(0, 48),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(14),
                         ),
                       ),
                     );
@@ -276,16 +297,17 @@ class _LogsScreenState extends State<LogsScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: context.bgPanel,
+        backgroundColor: context.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Text('Clear Logs?', style: TextStyle(color: context.text)),
         content: Text(
           'This removes all in-memory diagnostic logs from the current session.',
-          style: TextStyle(color: context.textM, fontSize: 13),
+          style: TextStyle(color: context.textM, fontSize: 13.5),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            child: Text('Cancel', style: TextStyle(color: context.textM)),
           ),
           ElevatedButton(
             onPressed: () {
@@ -295,6 +317,7 @@ class _LogsScreenState extends State<LogsScreen> {
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.redButtonFill,
               foregroundColor: Colors.white,
+              elevation: 0,
             ),
             child: const Text('Clear'),
           ),
@@ -305,14 +328,18 @@ class _LogsScreenState extends State<LogsScreen> {
 
   Widget _chip(BuildContext context, String label, String value) {
     final selected = _activeFilter == value;
-    final color = value == 'ERROR'
+    final Color selectedBg = value == 'ERROR'
         ? AppColors.redButtonFill
         : value == 'WARN'
             ? AppColors.orange
             : value == 'INFO'
                 ? AppColors.greenButtonFill
-                : AppColors.accentButtonFill;
-    final selectedFg = value == 'WARN' ? AppColors.onOrange : Colors.white;
+                : context.primaryFill;
+    final Color selectedFg = value == 'WARN'
+        ? AppColors.onOrange
+        : value == 'ALL'
+            ? context.onPrimaryFill
+            : Colors.white;
 
     return Padding(
       padding: const EdgeInsets.only(right: 8, top: 8, bottom: 8),
@@ -321,15 +348,16 @@ class _LogsScreenState extends State<LogsScreen> {
           label,
           style: TextStyle(
             fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? selectedFg : context.textM,
           ),
         ),
         selected: selected,
         onSelected: (_) => setState(() => _activeFilter = value),
-        selectedColor: color,
-        backgroundColor: context.bgPanel,
-        side: BorderSide(color: selected ? color : context.border),
+        selectedColor: selectedBg,
+        backgroundColor: context.bgCard,
+        side: BorderSide(color: selected ? selectedBg : context.border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         showCheckmark: false,
       ),
     );
@@ -362,8 +390,7 @@ class _LogTile extends StatelessWidget {
         levelIcon = Icons.info_outline_rounded;
     }
 
-    final time =
-        '${entry.timestamp.hour.toString().padLeft(2, '0')}:'
+    final time = '${entry.timestamp.hour.toString().padLeft(2, '0')}:'
         '${entry.timestamp.minute.toString().padLeft(2, '0')}:'
         '${entry.timestamp.second.toString().padLeft(2, '0')}';
 
@@ -371,18 +398,22 @@ class _LogTile extends StatelessWidget {
     final safeMessage = LogService.redactForDisplay(entry.message);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: levelBase.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: levelBase.withValues(alpha: 0.16)),
+        color: context.bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: entry.level == 'INFO'
+              ? context.border
+              : levelBase.withValues(alpha: 0.3),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(levelIcon, size: 14, color: levelFg),
-          const SizedBox(width: 8),
+          Icon(levelIcon, size: 15, color: levelFg),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -392,8 +423,8 @@ class _LogTile extends StatelessWidget {
                     Text(
                       time,
                       style: TextStyle(
-                        fontSize: 10,
-                        color: context.textM,
+                        fontSize: 10.5,
+                        color: context.textD,
                         fontFamily: 'monospace',
                       ),
                     ),
@@ -401,17 +432,17 @@ class _LogTile extends StatelessWidget {
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
+                          horizontal: 6,
+                          vertical: 1.5,
                         ),
                         decoration: BoxDecoration(
                           color: levelBase.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(3),
+                          borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
                           entry.source!,
                           style: TextStyle(
-                            fontSize: 9,
+                            fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                             color: levelFg,
                           ),
@@ -420,13 +451,13 @@ class _LogTile extends StatelessWidget {
                     ],
                   ],
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 SelectableText(
                   safeMessage,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     color: context.text,
-                    height: 1.35,
+                    height: 1.4,
                   ),
                 ),
               ],

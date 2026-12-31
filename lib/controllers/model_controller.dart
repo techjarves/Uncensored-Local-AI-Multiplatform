@@ -9,6 +9,7 @@ import 'package:get/get.dart';
 import '../models/ai_model_info.dart';
 import '../models/download_state.dart';
 import '../services/chat_storage_service.dart';
+import '../services/hf_catalog_service.dart';
 import '../services/inference/inference_engine.dart';
 import '../services/llm_service.dart';
 import '../services/log_service.dart';
@@ -723,6 +724,64 @@ class ModelController extends GetxController {
 
     final sizeStr = sizeGb > 0 ? ' (${sizeGb.toStringAsFixed(2)} GB)' : '';
     _safeSnackbar('Model Added', '$name$sizeStr added to your library!');
+  }
+
+  /// Adds a Hugging Face GGUF model to the custom library (deduplicated by
+  /// sanitized filename) and immediately triggers its verified download.
+  Future<void> addAndDownloadHfModel(
+    HfRepoSummary repo,
+    HfGgufFile file,
+  ) async {
+    final hfService = Get.isRegistered<HfCatalogService>()
+        ? Get.find<HfCatalogService>()
+        : HfCatalogService();
+    final info = hfService.toAiModelInfo(repo, file);
+    final safeName = _manager.sanitizeFilename(info.filename);
+
+    AiModelInfo target = info;
+    AiModelInfo? existing;
+    for (final m in _manager.catalog) {
+      try {
+        if (_manager.sanitizeFilename(m.filename).toLowerCase() ==
+            safeName.toLowerCase()) {
+          existing = m;
+          break;
+        }
+      } catch (_) {
+        if (m.filename.toLowerCase() == safeName.toLowerCase()) {
+          existing = m;
+          break;
+        }
+      }
+    }
+
+    if (existing != null) {
+      target = existing;
+    } else {
+      final sanitizedModel = AiModelInfo(
+        id: info.id,
+        name: info.name,
+        filename: safeName,
+        url: info.url,
+        sizeGb: info.sizeGb,
+        minRamGb: info.minRamGb,
+        label: info.label,
+        badge: info.badge,
+        systemPrompt: info.systemPrompt,
+        recommended: info.recommended,
+        sha256: info.sha256,
+        tags: info.tags,
+        sizeBytes: info.sizeBytes,
+        repoId: info.repoId,
+        quant: info.quant,
+        downloads: info.downloads,
+        likes: info.likes,
+      );
+      _manager.addCustomModel(sanitizedModel);
+      target = sanitizedModel;
+    }
+
+    await downloadModel(target);
   }
 
   @override

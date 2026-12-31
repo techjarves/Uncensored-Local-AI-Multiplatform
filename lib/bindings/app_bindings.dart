@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/model_controller.dart';
 import '../services/chat_storage_service.dart';
+import '../services/hf_catalog_service.dart';
 import '../services/llm_service.dart';
 import '../services/local_api_server_service.dart';
 import '../services/log_service.dart';
@@ -18,6 +19,7 @@ class AppBindings extends Bindings {
     Get.put<ChatStorageService>(ChatStorageService(), permanent: true);
     Get.put<WakelockService>(WakelockService(), permanent: true);
     Get.put<ModelManager>(ModelManager(), permanent: true);
+    Get.put<HfCatalogService>(HfCatalogService(), permanent: true);
     Get.put<LlmService>(LlmService(), permanent: true);
     Get.put<LocalApiServerService>(LocalApiServerService(), permanent: true);
 

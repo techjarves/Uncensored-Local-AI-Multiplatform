@@ -57,6 +57,7 @@ class LlmService extends GetxService {
 
   // ── Engine profile & telemetry ─────────────────────────────
   final activeEngineType = EngineType.standard.obs;
+  final activeSpeedProfile = SpeedProfile.balanced.obs;
   final engineCapabilities = Rx<EngineCapabilities>(
     EngineCapabilities.forEngine(EngineType.standard),
   );
@@ -111,13 +112,62 @@ class LlmService extends GetxService {
     return LlamaDartInferenceEngine(engineType: type);
   }
 
-  /// Initialize the service and sync persisted engine selection.
+  /// Initialize the service and sync persisted engine & speed profile selection.
   Future<LlmService> init() async {
     final storage = _tryGetStorage();
-    final type = storage?.engineType ?? EngineType.standard;
+    final storedEngine = storage?.engineType ?? EngineType.standard;
+    final storedProfile = storage?.speedProfile ??
+        (storedEngine == EngineType.edge
+            ? SpeedProfile.edge
+            : SpeedProfile.balanced);
+
+    final resolvedType =
+        storedProfile == SpeedProfile.edge ? EngineType.edge : storedEngine;
+    final resolvedProfile = resolvedType == EngineType.edge
+        ? SpeedProfile.edge
+        : storedProfile;
+
+    activeEngineType.value = resolvedType;
+    activeSpeedProfile.value = resolvedProfile;
+    engineCapabilities.value = EngineCapabilities.forEngine(resolvedType);
+    return this;
+  }
+
+  /// Update and persist the active [SpeedProfile], keeping [activeEngineType]
+  /// synchronized (`SpeedProfile.edge` <-> `EngineType.edge`).
+  void setSpeedProfile(SpeedProfile profile) {
+    final storage = _tryGetStorage();
+    activeSpeedProfile.value = profile;
+    storage?.speedProfile = profile;
+
+    final nextEngine = profile == SpeedProfile.edge
+        ? EngineType.edge
+        : (activeEngineType.value == EngineType.edge
+            ? EngineType.standard
+            : activeEngineType.value);
+    if (nextEngine != activeEngineType.value) {
+      activeEngineType.value = nextEngine;
+      engineCapabilities.value = EngineCapabilities.forEngine(nextEngine);
+      storage?.engineType = nextEngine;
+    }
+  }
+
+  /// Update and persist the active [EngineType], keeping [activeSpeedProfile]
+  /// synchronized (`EngineType.edge` <-> `SpeedProfile.edge`).
+  void setEngineType(EngineType type) {
+    final storage = _tryGetStorage();
     activeEngineType.value = type;
     engineCapabilities.value = EngineCapabilities.forEngine(type);
-    return this;
+    storage?.engineType = type;
+
+    if (type == EngineType.edge && activeSpeedProfile.value != SpeedProfile.edge) {
+      activeSpeedProfile.value = SpeedProfile.edge;
+      storage?.speedProfile = SpeedProfile.edge;
+    } else if (type == EngineType.standard &&
+        activeSpeedProfile.value == SpeedProfile.edge) {
+      activeSpeedProfile.value = SpeedProfile.balanced;
+      storage?.speedProfile = SpeedProfile.balanced;
+    }
   }
 
   /// Inspect a local GGUF model header without loading its weights into RAM.
@@ -468,19 +518,31 @@ class LlmService extends GetxService {
         (Platform.isAndroid || Platform.isIOS) ? 1024 : 2048;
 
     if (type == EngineType.edge) {
+      final profile = SpeedProfile.edge;
       return EngineLoadConfig(
         engineType: EngineType.edge,
+        speedProfile: profile,
         contextSize: (storage?.edgeContextSize ?? 512).clamp(256, 4096),
-        batchSize: (storage?.edgeBatchSize ?? 128).clamp(16, 1024),
-        microBatchSize: (storage?.edgeMicroBatchSize ?? 32).clamp(8, 256),
+        batchSize: (storage?.edgeBatchSize ?? profile.defaultBatchSize).clamp(16, 1024),
+        microBatchSize: (storage?.edgeMicroBatchSize ?? profile.defaultMicroBatchSize)
+            .clamp(8, 256),
         threads: (storage?.edgeThreads ?? 2).clamp(1, 16),
+        numberOfThreadsBatch: profile.defaultNumberOfThreadsBatch,
         gpuLayers: 0,
         preferredBackend: GpuBackend.cpu,
         enableCpuFallback: true,
         enableMemoryAwareGuard: true,
+        reusePromptPrefix: profile.reusePromptPrefix,
+        streamBatchTokenThreshold: profile.streamBatchTokenThreshold,
+        streamBatchByteThreshold: profile.streamBatchByteThreshold,
+        minP: profile.minP,
+        flashAttention: false,
       );
     }
 
+    final profile = activeSpeedProfile.value == SpeedProfile.edge
+        ? SpeedProfile.balanced
+        : activeSpeedProfile.value;
     final backendStr = storage?.backendType ?? 'cpu';
     final parsedBackend = switch (backendStr) {
       'vulkan' => GpuBackend.vulkan,
@@ -490,14 +552,21 @@ class LlmService extends GetxService {
 
     return EngineLoadConfig(
       engineType: EngineType.standard,
+      speedProfile: profile,
       contextSize: (storage?.contextSize ?? defaultCtx).clamp(256, 16384),
-      batchSize: 256,
-      microBatchSize: 64,
+      batchSize: profile.defaultBatchSize,
+      microBatchSize: profile.defaultMicroBatchSize,
       threads: Platform.numberOfProcessors > 4 ? 4 : 0,
+      numberOfThreadsBatch: profile.defaultNumberOfThreadsBatch,
       gpuLayers: storage?.gpuLayers ?? 0,
       preferredBackend: parsedBackend,
       enableCpuFallback: true,
       enableMemoryAwareGuard: false,
+      reusePromptPrefix: profile.reusePromptPrefix,
+      streamBatchTokenThreshold: profile.streamBatchTokenThreshold,
+      streamBatchByteThreshold: profile.streamBatchByteThreshold,
+      minP: profile.minP,
+      flashAttention: false,
     );
   }
 
@@ -584,10 +653,13 @@ class LlmService extends GetxService {
   }) async* {
     final chatMessages = toChatMessages(messages, systemPrompt: systemPrompt);
     final isLowBit = lastInspection.value?.isLowBitQuant ?? false;
-    final params = GenerationParams(
-      temp: temperature,
-      penalty: isLowBit ? 1.15 : 1.1,
-      maxTokens: maxTokens ?? 4096,
+    final genCfg = EngineGenerationConfig.forProfile(activeSpeedProfile.value);
+    final params = genCfg.applyTo(
+      GenerationParams(
+        temp: temperature,
+        penalty: isLowBit ? 1.15 : 1.1,
+        maxTokens: maxTokens ?? 4096,
+      ),
     );
 
     String buffer = '';
@@ -658,6 +730,9 @@ class LlmService extends GetxService {
       throw StateError('Another generation is already in progress.');
     }
 
+    final tunedParams =
+        EngineGenerationConfig.forProfile(activeSpeedProfile.value).applyTo(params);
+
     final genId = 'gen_${++_generationSeq}';
     _activeGenerationId = genId;
     _stopRequested = false;
@@ -673,7 +748,7 @@ class LlmService extends GetxService {
 
     try {
       await for (final chunk in engine.generate(
-        GenerationRequest(messages: messages, params: params),
+        GenerationRequest(messages: messages, params: tunedParams),
       )) {
         if (_stopRequested || _activeGenerationId != genId) {
           finishReason = 'stop';

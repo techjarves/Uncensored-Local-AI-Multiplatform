@@ -91,16 +91,19 @@ class LlamaDartInferenceEngine implements InferenceEngine {
     required bool forceCpu,
   }) {
     final isEdge = config.engineType == EngineType.edge;
+    final profile = isEdge ? SpeedProfile.edge : config.speedProfile;
     final ctx = (config.contextSize > 0 ? config.contextSize : _defaultContextSize())
         .clamp(16, 16384);
 
     // Smolmaxxing finding: large micro-batches (e.g. -ub 128+) spike compute
     // scratch RAM sharply; keep Edge ubatch small and bounded.
-    final rawBatch = config.batchSize > 0 ? config.batchSize : (isEdge ? 128 : 256);
+    final rawBatch = config.batchSize > 0
+        ? config.batchSize
+        : (isEdge ? 128 : profile.defaultBatchSize);
     final batch = rawBatch.clamp(16, ctx);
     final rawMicroBatch = config.microBatchSize > 0
         ? config.microBatchSize
-        : (isEdge ? 32 : 64);
+        : (isEdge ? 32 : profile.defaultMicroBatchSize);
     final microBatch = rawMicroBatch.clamp(8, batch);
 
     final cpuCount = Platform.numberOfProcessors;
@@ -108,7 +111,13 @@ class LlamaDartInferenceEngine implements InferenceEngine {
         ? (cpuCount >= 4 ? 2 : 1)
         : (cpuCount > 4 ? 4 : 0);
     final threads = config.threads > 0 ? config.threads : defaultThreads;
-    final threadsBatch = config.threadsBatch > 0 ? config.threadsBatch : threads;
+    final explicitThreadsBatch = config.numberOfThreadsBatch > 0
+        ? config.numberOfThreadsBatch
+        : config.threadsBatch;
+    // `0` tells llamadart to auto-use all CPU cores for prompt prefill.
+    final threadsBatch = explicitThreadsBatch > 0
+        ? explicitThreadsBatch
+        : (isEdge ? threads : 0);
 
     final backend = forceCpu || isEdge ? GpuBackend.cpu : config.preferredBackend;
     final gpuLayers =
@@ -123,6 +132,24 @@ class LlamaDartInferenceEngine implements InferenceEngine {
       batchSize: batch,
       microBatchSize: microBatch,
     );
+  }
+
+  /// Applies active [SpeedProfile] generation tuning onto [base] using real
+  /// `llamadart 0.6.10` parameters (`reusePromptPrefix`, stream batch
+  /// thresholds, `minP`, `topK`, `topP`).
+  GenerationParams buildGenerationParams(
+    GenerationParams base, {
+    EngineLoadConfig? config,
+  }) {
+    final cfg = config ?? _lastConfig;
+    final genCfg = cfg != null
+        ? cfg.toGenerationConfig()
+        : EngineGenerationConfig.forProfile(
+            engineType == EngineType.edge
+                ? SpeedProfile.edge
+                : SpeedProfile.balanced,
+          );
+    return genCfg.applyTo(base);
   }
 
   @override
@@ -435,7 +462,7 @@ class LlamaDartInferenceEngine implements InferenceEngine {
 
     await for (final chunk in _engine!.create(
       request.messages,
-      params: request.params,
+      params: buildGenerationParams(request.params),
     )) {
       if (chunk.choices.isEmpty) continue;
       final choice = chunk.choices.first;
@@ -551,12 +578,17 @@ class LlamaDartInferenceEngine implements InferenceEngine {
 
     return EngineRuntimeStats(
       engineType: engineType,
+      speedProfile: cfg?.speedProfile ??
+          (engineType == EngineType.edge
+              ? SpeedProfile.edge
+              : SpeedProfile.balanced),
       backendName: _backendName,
       resolvedGpuLayers: _resolvedGpuLayers,
       contextSize: params?.contextSize ?? 0,
       batchSize: params?.batchSize ?? 0,
       microBatchSize: params?.microBatchSize ?? 0,
       threads: params?.numberOfThreads ?? 0,
+      threadsBatch: params?.numberOfThreadsBatch ?? 0,
       loadMs: nativeLoadMs,
       promptEvalMs: promptEvalMs,
       evalMs: evalMs,

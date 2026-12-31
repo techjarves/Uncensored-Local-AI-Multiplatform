@@ -20,6 +20,170 @@ enum EngineType {
       };
 }
 
+/// Real `llamadart 0.6.10` inference speed tuning presets.
+///
+/// NOTE: `flashAttention` remains `false` because flash attention is disabled
+/// inside `llamadart 0.6.10`.
+enum SpeedProfile {
+  fastest,
+  balanced,
+  quality,
+  edge;
+
+  static SpeedProfile fromStorage(String? raw) {
+    return switch (raw?.toLowerCase()) {
+      'fastest' => SpeedProfile.fastest,
+      'quality' => SpeedProfile.quality,
+      'edge' => SpeedProfile.edge,
+      _ => SpeedProfile.balanced,
+    };
+  }
+
+  String get storageValue => name;
+
+  String get displayName => switch (this) {
+        SpeedProfile.fastest => 'Fastest',
+        SpeedProfile.balanced => 'Balanced',
+        SpeedProfile.quality => 'Quality',
+        SpeedProfile.edge => 'Edge (Low RAM)',
+      };
+
+  String get description => switch (this) {
+        SpeedProfile.fastest =>
+          'Instant token streaming, all-core prefill, min-P pruning.',
+        SpeedProfile.balanced =>
+          'Instant token streaming, all-core prefill, balanced sampling.',
+        SpeedProfile.quality =>
+          'Lower isolate overhead, broader nucleus sampling for prose.',
+        SpeedProfile.edge =>
+          'Conservative RAM caps, CPU-only guard, small micro-batch.',
+      };
+
+  /// Native worker flush threshold by token pieces (`llamadart` default is `8`).
+  int get streamBatchTokenThreshold => switch (this) {
+        SpeedProfile.fastest => 1,
+        SpeedProfile.balanced => 1,
+        SpeedProfile.quality => 4,
+        SpeedProfile.edge => 2,
+      };
+
+  /// Native worker flush threshold by byte size (`llamadart` default is `512`).
+  int get streamBatchByteThreshold => switch (this) {
+        SpeedProfile.fastest => 64,
+        SpeedProfile.balanced => 64,
+        SpeedProfile.quality => 256,
+        SpeedProfile.edge => 128,
+      };
+
+  /// KV prompt prefix reuse enabled across all modes for fast multi-turn TTFT.
+  bool get reusePromptPrefix => true;
+
+  /// Min-P sampling threshold (`0.05` in fastest, `0.0` disabled elsewhere).
+  double get minP => switch (this) {
+        SpeedProfile.fastest => 0.05,
+        SpeedProfile.balanced => 0.0,
+        SpeedProfile.quality => 0.0,
+        SpeedProfile.edge => 0.0,
+      };
+
+  int get topK => switch (this) {
+        SpeedProfile.fastest => 20,
+        SpeedProfile.balanced => 40,
+        SpeedProfile.quality => 40,
+        SpeedProfile.edge => 32,
+      };
+
+  double get topP => switch (this) {
+        SpeedProfile.fastest => 0.85,
+        SpeedProfile.balanced => 0.9,
+        SpeedProfile.quality => 0.95,
+        SpeedProfile.edge => 0.9,
+      };
+
+  int get defaultBatchSize => switch (this) {
+        SpeedProfile.fastest => 512,
+        SpeedProfile.balanced => 256,
+        SpeedProfile.quality => 256,
+        SpeedProfile.edge => 128,
+      };
+
+  int get defaultMicroBatchSize => switch (this) {
+        SpeedProfile.fastest => 128,
+        SpeedProfile.balanced => 64,
+        SpeedProfile.quality => 64,
+        SpeedProfile.edge => 32,
+      };
+
+  /// Prefill thread count (`0` = auto all cores in `llamadart`).
+  int get defaultNumberOfThreadsBatch => 0;
+
+  /// Honestly disabled inside `llamadart 0.6.10`.
+  bool get flashAttention => false;
+
+  EngineType get recommendedEngineType =>
+      this == SpeedProfile.edge ? EngineType.edge : EngineType.standard;
+}
+
+/// Real generation-time speed tuning parameters mapped directly to `llamadart`.
+class EngineGenerationConfig {
+  final SpeedProfile speedProfile;
+  final bool reusePromptPrefix;
+  final int streamBatchTokenThreshold;
+  final int streamBatchByteThreshold;
+  final double minP;
+  final int topK;
+  final double topP;
+
+  /// Honestly disabled inside `llamadart 0.6.10`.
+  final bool flashAttention;
+
+  const EngineGenerationConfig({
+    this.speedProfile = SpeedProfile.balanced,
+    this.reusePromptPrefix = true,
+    this.streamBatchTokenThreshold = 1,
+    this.streamBatchByteThreshold = 64,
+    this.minP = 0.0,
+    this.topK = 40,
+    this.topP = 0.9,
+    this.flashAttention = false,
+  });
+
+  factory EngineGenerationConfig.forProfile(SpeedProfile profile) {
+    return EngineGenerationConfig(
+      speedProfile: profile,
+      reusePromptPrefix: profile.reusePromptPrefix,
+      streamBatchTokenThreshold: profile.streamBatchTokenThreshold,
+      streamBatchByteThreshold: profile.streamBatchByteThreshold,
+      minP: profile.minP,
+      topK: profile.topK,
+      topP: profile.topP,
+      flashAttention: false,
+    );
+  }
+
+  /// Applies this config onto [base] without clobbering explicit non-default
+  /// caller overrides (e.g. `temp`, `penalty`, `maxTokens`, `stopSequences`).
+  GenerationParams applyTo(GenerationParams base) {
+    final usesDefaultTokenThreshold = base.streamBatchTokenThreshold ==
+        GenerationParams.defaultStreamBatchTokenThreshold;
+    final usesDefaultByteThreshold = base.streamBatchByteThreshold ==
+        GenerationParams.defaultStreamBatchByteThreshold;
+
+    return base.copyWith(
+      reusePromptPrefix: reusePromptPrefix,
+      streamBatchTokenThreshold: usesDefaultTokenThreshold
+          ? streamBatchTokenThreshold
+          : base.streamBatchTokenThreshold,
+      streamBatchByteThreshold: usesDefaultByteThreshold
+          ? streamBatchByteThreshold
+          : base.streamBatchByteThreshold,
+      minP: base.minP == 0.0 ? minP : base.minP,
+      topK: base.topK == 40 ? topK : base.topK,
+      topP: base.topP == 0.9 ? topP : base.topP,
+    );
+  }
+}
+
 /// Honest compatibility classification shown to users before loading a model.
 enum ModelCompatibilityLabel {
   standardCompatible('Standard compatible'),
@@ -52,6 +216,7 @@ class EngineCapabilities {
   final bool supportsThreadPinning;
   final bool supportsKvCacheQuantization;
   final bool supportsRepackFlashCache;
+  final bool flashAttention;
 
   const EngineCapabilities({
     required this.engineType,
@@ -67,6 +232,7 @@ class EngineCapabilities {
     this.supportsThreadPinning = false,
     this.supportsKvCacheQuantization = false,
     this.supportsRepackFlashCache = false,
+    this.flashAttention = false,
   });
 
   factory EngineCapabilities.forEngine(
@@ -89,6 +255,8 @@ class EngineCapabilities {
         supportsThreadPinning: false,
         supportsKvCacheQuantization: false,
         supportsRepackFlashCache: false,
+        // Disabled inside llamadart 0.6.10.
+        flashAttention: false,
       );
     }
     return EngineCapabilities(
@@ -105,6 +273,8 @@ class EngineCapabilities {
       supportsThreadPinning: false,
       supportsKvCacheQuantization: false,
       supportsRepackFlashCache: false,
+      // Disabled inside llamadart 0.6.10.
+      flashAttention: false,
     );
   }
 
@@ -122,6 +292,7 @@ class EngineCapabilities {
         'supportsThreadPinning': supportsThreadPinning,
         'supportsKvCacheQuantization': supportsKvCacheQuantization,
         'supportsRepackFlashCache': supportsRepackFlashCache,
+        'flashAttention': flashAttention,
       };
 }
 
@@ -200,39 +371,74 @@ class ModelInspectionResult {
 /// Configuration passed to [InferenceEngine.loadModel].
 class EngineLoadConfig {
   final EngineType engineType;
+  final SpeedProfile speedProfile;
   final int contextSize;
   final int batchSize;
   final int microBatchSize;
   final int threads;
   final int threadsBatch;
+
+  /// Prefill thread count (`0` = auto all cores in `llamadart`).
+  /// Takes precedence over [threadsBatch] when greater than `0`.
+  final int numberOfThreadsBatch;
+
   final int gpuLayers;
   final GpuBackend preferredBackend;
   final bool enableCpuFallback;
   final bool enableMemoryAwareGuard;
+  final bool reusePromptPrefix;
+  final int streamBatchTokenThreshold;
+  final int streamBatchByteThreshold;
+  final double minP;
+
+  /// Honestly disabled inside `llamadart 0.6.10`.
+  final bool flashAttention;
 
   const EngineLoadConfig({
     this.engineType = EngineType.standard,
+    this.speedProfile = SpeedProfile.balanced,
     this.contextSize = 1024,
     this.batchSize = 256,
     this.microBatchSize = 64,
     this.threads = 0,
     this.threadsBatch = 0,
+    this.numberOfThreadsBatch = 0,
     this.gpuLayers = 0,
     this.preferredBackend = GpuBackend.cpu,
     this.enableCpuFallback = true,
     this.enableMemoryAwareGuard = true,
+    this.reusePromptPrefix = true,
+    this.streamBatchTokenThreshold = 1,
+    this.streamBatchByteThreshold = 64,
+    this.minP = 0.0,
+    this.flashAttention = false,
   });
+
+  EngineGenerationConfig toGenerationConfig() {
+    return EngineGenerationConfig(
+      speedProfile: speedProfile,
+      reusePromptPrefix: reusePromptPrefix,
+      streamBatchTokenThreshold: streamBatchTokenThreshold,
+      streamBatchByteThreshold: streamBatchByteThreshold,
+      minP: minP,
+      topK: speedProfile.topK,
+      topP: speedProfile.topP,
+      flashAttention: false,
+    );
+  }
 }
 
 /// Normalized runtime metrics reported by an [InferenceEngine].
 class EngineRuntimeStats {
   final EngineType engineType;
+  final SpeedProfile speedProfile;
   final String backendName;
   final int resolvedGpuLayers;
   final int contextSize;
   final int batchSize;
   final int microBatchSize;
   final int threads;
+  final int threadsBatch;
   final double loadMs;
   final double promptEvalMs;
   final double evalMs;
@@ -247,12 +453,14 @@ class EngineRuntimeStats {
 
   const EngineRuntimeStats({
     this.engineType = EngineType.standard,
+    this.speedProfile = SpeedProfile.balanced,
     this.backendName = 'unloaded',
     this.resolvedGpuLayers = 0,
     this.contextSize = 0,
     this.batchSize = 0,
     this.microBatchSize = 0,
     this.threads = 0,
+    this.threadsBatch = 0,
     this.loadMs = 0,
     this.promptEvalMs = 0,
     this.evalMs = 0,

@@ -13,6 +13,8 @@ import '../services/llm_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/chat_sidebar.dart';
+import '../widgets/ownmind_face.dart';
+import '../widgets/ownmind_logo.dart';
 import 'model_library_screen.dart';
 import 'settings_screen.dart';
 
@@ -41,10 +43,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Mobile bottom nav index: 0=Chat, 1=Models, 2=Settings
   int _mobileTabIndex = 0;
+  int _modelsInitialTab = 0;
 
-  // Scaffold key for drawer
   final GlobalKey<ScaffoldState> _mobileScaffoldKey =
       GlobalKey<ScaffoldState>();
+
+  static const _starterPrompts = <(String label, String prompt, IconData icon)>[
+    ('Summarize', 'Summarize this clearly in 5 bullet points: ', Icons.notes_rounded),
+    ('Write code', 'Write clean, well-commented code for: ', Icons.code_rounded),
+    ('Brainstorm', 'Brainstorm 6 creative and practical ideas for: ', Icons.lightbulb_outline_rounded),
+    ('Explain simply', 'Explain this simply like I am new to it: ', Icons.auto_stories_outlined),
+  ];
 
   @override
   void initState() {
@@ -70,6 +79,25 @@ class _HomeScreenState extends State<HomeScreen> {
     _msgController.dispose();
     _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  String _timeGreeting() {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good Morning';
+    if (hour < 17) return 'Good Afternoon';
+    return 'Good Evening';
+  }
+
+  String _shortModelName(String? fname) {
+    if (fname == null || fname.isEmpty) return 'Select model';
+    final info = _modelCtrl.getModelInfo(fname);
+    var name = info?.name ??
+        fname.replaceAll(RegExp(r'\.gguf$', caseSensitive: false), '');
+    // Trim overly long parenthetical quantizations for tight pills
+    if (name.length > 22) {
+      name = '${name.substring(0, 21)}…';
+    }
+    return name;
   }
 
   void _handleInputChanged() {
@@ -118,12 +146,23 @@ class _HomeScreenState extends State<HomeScreen> {
     _jumpToBottom(force: true);
   }
 
+  void _openModelsScreen({int tab = 0}) {
+    final isDesktop = MediaQuery.of(context).size.width >= 768;
+    if (isDesktop) {
+      Get.to(() => ModelLibraryScreen(initialTab: tab));
+    } else {
+      setState(() {
+        _modelsInitialTab = tab;
+        _mobileTabIndex = 1;
+      });
+    }
+  }
+
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
     if (event is KeyDownEvent &&
         (event.logicalKey == LogicalKeyboardKey.enter ||
             event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-      final isDesktopPlatform =
-          !Platform.isAndroid && !Platform.isIOS;
+      final isDesktopPlatform = !Platform.isAndroid && !Platform.isIOS;
       final shiftPressed = HardwareKeyboard.instance.isShiftPressed;
       if (isDesktopPlatform && !shiftPressed) {
         _send();
@@ -144,6 +183,43 @@ class _HomeScreenState extends State<HomeScreen> {
         // ── Global model import overlay ──
         _buildImportOverlay(),
       ],
+    );
+  }
+
+  Widget _topSquareButton(
+    BuildContext context, {
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: context.bgCard,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.border),
+              boxShadow: context.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.025),
+                        blurRadius: 6,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+            ),
+            child: Icon(icon, size: 19, color: context.text),
+          ),
+        ),
+      ),
     );
   }
 
@@ -168,26 +244,24 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Material(
           color: Colors.transparent,
           child: Container(
-            color: Colors.black.withValues(alpha: 0.55),
+            color: Colors.black.withValues(alpha: 0.50),
             child: Center(
               child: SingleChildScrollView(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
+                  constraints: const BoxConstraints(maxWidth: 400),
                   child: Container(
                     padding: const EdgeInsets.all(28),
                     decoration: BoxDecoration(
-                      color: context.bgPanel,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: AppColors.accent.withValues(alpha: 0.3),
-                      ),
+                      color: context.bgCard,
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: context.border),
                       boxShadow: [
                         BoxShadow(
-                          color: AppColors.accent.withValues(alpha: 0.1),
-                          blurRadius: 40,
-                          spreadRadius: 5,
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 36,
+                          offset: const Offset(0, 12),
                         ),
                       ],
                     ),
@@ -195,22 +269,22 @@ class _HomeScreenState extends State<HomeScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         SizedBox(
-                          width: 80,
-                          height: 80,
+                          width: 78,
+                          height: 78,
                           child: Stack(
                             alignment: Alignment.center,
                             children: [
                               SizedBox(
-                                width: 80,
-                                height: 80,
+                                width: 78,
+                                height: 78,
                                 child: CircularProgressIndicator(
                                   value: progress <= 0
                                       ? null
                                       : progress.clamp(0.0, 1.0),
-                                  strokeWidth: 5,
+                                  strokeWidth: 4,
                                   backgroundColor: context.border,
-                                  valueColor: const AlwaysStoppedAnimation(
-                                    AppColors.accent,
+                                  valueColor: AlwaysStoppedAnimation(
+                                    context.primaryFill,
                                   ),
                                 ),
                               ),
@@ -218,25 +292,28 @@ class _HomeScreenState extends State<HomeScreen> {
                                 Text(
                                   '$percent%',
                                   style: TextStyle(
-                                    fontSize: 18,
+                                    fontSize: 17,
                                     fontWeight: FontWeight.w700,
+                                    fontFamily: 'monospace',
                                     color: context.text,
                                   ),
                                 )
                               else
-                                Icon(
-                                  Icons.hourglass_empty_rounded,
+                                OwnMindFace(
                                   size: 24,
-                                  color: context.textD,
+                                  mood: OwnMindFaceMood.loading,
+                                  pack: _themeCtrl.facePack.value,
+                                  color: context.text,
+                                  backgroundColor: context.bgCard,
                                 ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         Text(
                           displayName,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.w600,
                             color: context.text,
                           ),
@@ -244,18 +321,18 @@ class _HomeScreenState extends State<HomeScreen> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Text(
                           msg.isNotEmpty ? msg : 'Importing file…',
-                          style: TextStyle(fontSize: 12, color: context.textM),
+                          style: TextStyle(fontSize: 12.5, color: context.textM),
                           textAlign: TextAlign.center,
                         ),
                         if (showAndroidLargeHint) ...[
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 10),
                           Text(
                             'Large models (5GB+) can take 30–50 seconds for Android to cache. Please wait.',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 11.5,
                               color: context.textD,
                               fontStyle: FontStyle.italic,
                             ),
@@ -276,7 +353,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 color: AppColors.red.withValues(alpha: 0.4),
                               ),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.circular(12),
                               ),
                             ),
                           ),
@@ -293,7 +370,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  /// Unified loading & error banner shown on BOTH mobile and desktop.
+  /// Unified editorial loading & error banner shown on BOTH mobile and desktop.
   Widget _buildUnifiedLoadingBanner() {
     return Obx(() {
       if (_llm.isLoadingModel.value) {
@@ -302,39 +379,63 @@ class _HomeScreenState extends State<HomeScreen> {
         final elapsed = _llm.loadingElapsedSeconds.value;
         final isIndet = _llm.isLoadingIndeterminate.value;
         final progress = _llm.loadingProgress.value;
-        final cpuFallback = _llm.usedCpuFallback.value ||
-            stage == LoadStage.fallingBackToCpu;
-        final stalled = _llm.isLoadingStalled.value &&
-            !_modelCtrl.stallDismissed.value;
+        final cpuFallback =
+            _llm.usedCpuFallback.value || stage == LoadStage.fallingBackToCpu;
+        final stalled =
+            _llm.isLoadingStalled.value && !_modelCtrl.stallDismissed.value;
         final orangeInk = context.orangeText;
-        final label = msg.isNotEmpty ? msg : ModelController.labelForStage(stage);
+        final label =
+            msg.isNotEmpty ? msg : ModelController.labelForStage(stage);
+        final facePack = _themeCtrl.facePack.value;
 
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppColors.orange.withValues(alpha: 0.1),
-            border: Border(
-              bottom: BorderSide(color: AppColors.orange.withValues(alpha: 0.35)),
+            color: context.bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: stalled
+                  ? AppColors.orange.withValues(alpha: 0.45)
+                  : context.border,
             ),
+            boxShadow: context.isDark
+                ? null
+                : [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.03),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation(AppColors.orange),
-                    ),
+                  OwnMindFace(
+                    size: 20,
+                    mood: OwnMindFaceMood.loading,
+                    pack: facePack,
+                    color: context.text,
+                    backgroundColor: context.bgCard,
+                  ),
+                  const SizedBox(width: 6),
+                  OwnMindOrbitIcon(
+                    style: OwnMindThinkingStyle.matrixSweep,
+                    size: 18,
+                    color: context.text,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       label,
-                      style: TextStyle(fontSize: 12, color: context.text),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: context.text,
+                      ),
                       overflow: TextOverflow.ellipsis,
                       maxLines: 1,
                     ),
@@ -342,57 +443,58 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 8),
                   Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(
-                      color: AppColors.orange.withValues(alpha: 0.16),
+                      color: context.bgPanel,
                       borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: context.borderFaint),
                     ),
                     child: Text(
                       ModelController.formatElapsed(elapsed),
                       style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
                         fontFamily: 'monospace',
-                        color: orangeInk,
+                        color: context.text,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  TextButton.icon(
+                  const SizedBox(width: 4),
+                  TextButton(
                     onPressed: _modelCtrl.cancelLoadModel,
                     style: TextButton.styleFrom(
                       foregroundColor: context.redText,
-                      minimumSize: const Size(56, 36),
+                      minimumSize: const Size(48, 36),
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                    icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                    label: const Text(
+                    child: const Text(
                       'Stop',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               ClipRRect(
                 borderRadius: BorderRadius.circular(3),
                 child: LinearProgressIndicator(
                   value: (isIndet || progress <= 0.0)
                       ? null
                       : progress.clamp(0.0, 1.0),
-                  minHeight: 4,
+                  minHeight: 3.5,
                   backgroundColor: context.border,
-                  valueColor: const AlwaysStoppedAnimation(AppColors.orange),
+                  valueColor: AlwaysStoppedAnimation(context.primaryFill),
                 ),
               ),
               if (cpuFallback) ...[
                 const SizedBox(height: 6),
                 Text(
                   'GPU load failed — falling back to CPU (safe mode).',
-                  style: TextStyle(fontSize: 11, color: orangeInk),
+                  style: TextStyle(fontSize: 11.5, color: orangeInk),
                 ),
               ] else if (elapsed >= 20 && !stalled) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: 5),
                 Text(
                   'Large models can take 30–90 seconds on mobile RAM.',
                   style: TextStyle(
@@ -403,7 +505,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
               if (stalled) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -412,7 +514,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       'Taking longer than expected (>60s):',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: orangeInk,
                       ),
@@ -420,24 +522,28 @@ class _HomeScreenState extends State<HomeScreen> {
                     OutlinedButton(
                       onPressed: _modelCtrl.dismissStallWarning,
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
+                        minimumSize: const Size(0, 36),
                         foregroundColor: context.text,
                         side: BorderSide(color: context.border),
                       ),
-                      child: const Text('Keep Waiting',
-                          style: TextStyle(fontSize: 11)),
+                      child: const Text(
+                        'Keep Waiting',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                     OutlinedButton(
                       onPressed: _modelCtrl.cancelLoadModel,
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
+                        minimumSize: const Size(0, 36),
                         foregroundColor: context.redText,
                         side: BorderSide(
                           color: AppColors.red.withValues(alpha: 0.4),
                         ),
                       ),
-                      child:
-                          const Text('Cancel', style: TextStyle(fontSize: 11)),
+                      child: const Text(
+                        'Cancel',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                     ElevatedButton(
                       onPressed: () {
@@ -451,13 +557,15 @@ class _HomeScreenState extends State<HomeScreen> {
                         }
                       },
                       style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
-                        backgroundColor: AppColors.orange,
-                        foregroundColor: AppColors.onOrange,
+                        minimumSize: const Size(0, 36),
+                        backgroundColor: context.primaryFill,
+                        foregroundColor: context.onPrimaryFill,
                         elevation: 0,
                       ),
-                      child: const Text('Try Edge (CPU)',
-                          style: TextStyle(fontSize: 11)),
+                      child: const Text(
+                        'Try Edge (CPU)',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                   ],
                 ),
@@ -473,12 +581,12 @@ class _HomeScreenState extends State<HomeScreen> {
         final redInk = context.redText;
         final lastFile = _modelCtrl.selectedModelFilename.value;
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: AppColors.red.withValues(alpha: 0.08),
-            border: Border(
-              bottom: BorderSide(color: AppColors.red.withValues(alpha: 0.3)),
-            ),
+            color: AppColors.red.withValues(alpha: 0.07),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.red.withValues(alpha: 0.3)),
           ),
           child: Row(
             children: [
@@ -505,7 +613,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPressed: () => Get.toNamed(AppRoutes.logs),
                 style: TextButton.styleFrom(
                   foregroundColor: context.textM,
-                  minimumSize: const Size(48, 36),
+                  minimumSize: const Size(44, 36),
                 ),
                 child: const Text('Logs', style: TextStyle(fontSize: 12)),
               ),
@@ -525,7 +633,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // MOBILE LAYOUT — Bottom nav with 3 tabs + drawer for chat history
+  // MOBILE LAYOUT
   // ═══════════════════════════════════════════════════════════════
   Widget _buildMobileLayout() {
     return Scaffold(
@@ -533,72 +641,19 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: context.bg,
       resizeToAvoidBottomInset: true,
       drawer: Drawer(
-        backgroundColor: context.bg,
+        backgroundColor: context.bgSidebar,
         child: SafeArea(
-          child: Column(
-            children: [
-              Container(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(color: context.border, width: 0.5),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        gradient: AppColors.accentGradient,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Icon(
-                        Icons.bolt_rounded,
-                        size: 18,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Chat History',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: context.text,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: Icon(
-                        Icons.edit_square,
-                        size: 20,
-                        color: context.textM,
-                      ),
-                      onPressed: () {
-                        _chatCtrl.newChat();
-                        Navigator.pop(context);
-                      },
-                      tooltip: 'New Chat',
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: ChatSidebar(
-                  onNewChat: () {
-                    _chatCtrl.newChat();
-                    Navigator.pop(context);
-                  },
-                  onSelectChat: (id) {
-                    _chatCtrl.switchChat(id);
-                    Navigator.pop(context);
-                  },
-                  onDeleteChat: (id) => _chatCtrl.deleteChat(id),
-                  showNewChatButton: false,
-                ),
-              ),
-            ],
+          child: ChatSidebar(
+            onNewChat: () {
+              _chatCtrl.newChat();
+              Navigator.pop(context);
+            },
+            onSelectChat: (id) {
+              _chatCtrl.switchChat(id);
+              Navigator.pop(context);
+            },
+            onDeleteChat: (id) => _chatCtrl.deleteChat(id),
+            onCloseDrawer: () => Navigator.pop(context),
           ),
         ),
       ),
@@ -608,7 +663,10 @@ class _HomeScreenState extends State<HomeScreen> {
           index: _mobileTabIndex,
           children: [
             _buildMobileChatTab(),
-            const ModelLibraryScreen(embedded: true),
+            ModelLibraryScreen(
+              embedded: true,
+              initialTab: _modelsInitialTab,
+            ),
             const SettingsScreen(embedded: true),
           ],
         ),
@@ -616,39 +674,30 @@ class _HomeScreenState extends State<HomeScreen> {
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: context.bg,
-          border: Border(top: BorderSide(color: context.border, width: 0.5)),
+          border: Border(top: BorderSide(color: context.borderFaint, width: 1)),
         ),
         child: NavigationBar(
           selectedIndex: _mobileTabIndex,
           onDestinationSelected: (i) => setState(() => _mobileTabIndex = i),
           backgroundColor: Colors.transparent,
           elevation: 0,
-          indicatorColor: AppColors.accent.withValues(alpha: 0.15),
+          indicatorColor: context.bgHover,
           labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          height: 64,
+          height: 62,
           destinations: [
             NavigationDestination(
-              icon: Icon(Icons.chat_outlined, color: context.textM),
-              selectedIcon: Icon(
-                Icons.chat_rounded,
-                color: context.accentText,
-              ),
+              icon: Icon(Icons.chat_bubble_outline_rounded, color: context.textD),
+              selectedIcon: Icon(Icons.chat_bubble_rounded, color: context.text),
               label: 'Chat',
             ),
             NavigationDestination(
-              icon: Icon(Icons.widgets_outlined, color: context.textM),
-              selectedIcon: Icon(
-                Icons.widgets_rounded,
-                color: context.accentText,
-              ),
+              icon: Icon(Icons.layers_outlined, color: context.textD),
+              selectedIcon: Icon(Icons.layers_rounded, color: context.text),
               label: 'Models',
             ),
             NavigationDestination(
-              icon: Icon(Icons.settings_outlined, color: context.textM),
-              selectedIcon: Icon(
-                Icons.settings_rounded,
-                color: context.accentText,
-              ),
+              icon: Icon(Icons.tune_rounded, color: context.textD),
+              selectedIcon: Icon(Icons.tune_rounded, color: context.text),
               label: 'Settings',
             ),
           ],
@@ -660,7 +709,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMobileChatTab() {
     return Column(
       children: [
-        // Single SafeArea lives on parent Scaffold body — avoid double top padding.
         _buildMobileTopBar(),
         _buildUnifiedLoadingBanner(),
         Expanded(child: _buildChatArea()),
@@ -669,292 +717,129 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildMobileTopBar() {
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      decoration: BoxDecoration(
-        color: context.bg,
-        border: Border(bottom: BorderSide(color: context.border, width: 0.5)),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
       child: Row(
         children: [
-          IconButton(
-            icon: Icon(Icons.menu_rounded, size: 22, color: context.textM),
-            onPressed: () => _mobileScaffoldKey.currentState?.openDrawer(),
+          _topSquareButton(
+            context,
+            icon: Icons.menu_rounded,
             tooltip: 'Chat History',
+            onTap: () => _mobileScaffoldKey.currentState?.openDrawer(),
           ),
-          Expanded(
-            child: Center(
-              child: Obx(() {
-                final fname = _llm.loadedModelFilename.isNotEmpty
-                    ? _llm.loadedModelFilename
-                    : _modelCtrl.selectedModelFilename.value;
-                final info = fname != null
-                    ? _modelCtrl.getModelInfo(fname)
-                    : null;
-                final loaded = _llm.isLoaded.value;
-                final isLoading = _llm.isLoadingModel.value;
-                final elapsed =
-                    ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
-                final label = isLoading
-                    ? 'Loading · $elapsed'
-                    : loaded
-                        ? (info?.name ?? fname ?? 'Model')
-                        : 'Select model';
-
-                return InkWell(
-                  onTap: () => _showModelPicker(context),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          margin: const EdgeInsets.only(right: 6),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isLoading
-                                ? AppColors.orange
-                                : loaded
-                                    ? AppColors.green
-                                    : AppColors.red,
-                          ),
-                        ),
-                        Flexible(
-                          child: Text(
-                            label,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight:
-                                  loaded ? FontWeight.w600 : FontWeight.w500,
-                              color: loaded ? context.text : context.textM,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 18,
-                          color: context.textM,
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }),
-            ),
-          ),
-          IconButton(
-            icon: Icon(Icons.edit_square, size: 20, color: context.textM),
-            onPressed: () => _chatCtrl.newChat(),
+          const SizedBox(width: 10),
+          Expanded(child: Center(child: _buildCenterStatusPill(isDesktop: false))),
+          const SizedBox(width: 10),
+          _topSquareButton(
+            context,
+            icon: Icons.edit_square,
             tooltip: 'New Chat',
+            onTap: () => _chatCtrl.newChat(),
           ),
         ],
       ),
     );
   }
 
-  void _showModelPicker(BuildContext context) {
-    if (_modelCtrl.downloadedModels.isEmpty) {
-      setState(() => _mobileTabIndex = 1);
-      return;
-    }
+  Widget _buildCenterStatusPill({required bool isDesktop}) {
+    return Obx(() {
+      final loaded = _llm.isLoaded.value;
+      final isLoading = _llm.isLoadingModel.value;
+      final fname = _llm.loadedModelFilename.isNotEmpty
+          ? _llm.loadedModelFilename
+          : _modelCtrl.selectedModelFilename.value;
+      final elapsed =
+          ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
 
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: context.bg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (_) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Obx(() {
-            final downloaded = _modelCtrl.downloadedModels;
-            final loadedFilename = _llm.loadedModelFilename;
-            final isAnyLoaded = _llm.isLoaded.value;
-            final isAnyLoading = _llm.isLoadingModel.value;
-            final loadingFilename = _llm.loadingModelFilename.value;
-            final elapsed =
-                ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
+      final Color dotColor = isLoading
+          ? AppColors.orange
+          : loaded
+              ? AppColors.green
+              : context.textD;
 
-            return Column(
+      return Material(
+        color: context.bgPanel,
+        borderRadius: BorderRadius.circular(24),
+        child: InkWell(
+          onTap: () => isDesktop
+              ? _openModelsScreen(tab: 0)
+              : _showModelPicker(context),
+          borderRadius: BorderRadius.circular(24),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: context.border),
+            ),
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
+                  width: 7,
+                  height: 7,
                   decoration: BoxDecoration(
-                    color: context.textD,
-                    borderRadius: BorderRadius.circular(2),
+                    shape: BoxShape.circle,
+                    color: dotColor,
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Select Model',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: context.text,
-                        ),
-                      ),
-                      const Spacer(),
-                      if (isAnyLoaded)
-                        TextButton.icon(
-                          onPressed: () {
-                            _modelCtrl.unloadCurrentModel();
-                            Navigator.pop(context);
-                          },
-                          icon: Icon(
-                            Icons.eject_rounded,
-                            size: 16,
-                            color: context.orangeText,
-                          ),
-                          label: Text(
-                            'Unload',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: context.orangeText,
-                            ),
-                          ),
-                        ),
-                      TextButton(
-                        onPressed: () {
-                          Navigator.pop(context);
-                          setState(() => _mobileTabIndex = 1);
-                        },
-                        child: Text(
-                          'Browse All',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: context.accentText,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 4),
+                const SizedBox(width: 8),
                 Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: downloaded.map((filename) {
-                      final info = _modelCtrl.getModelInfo(filename);
-                      final isActive =
-                          isAnyLoaded && loadedFilename == filename;
-                      final isLoading =
-                          isAnyLoading && loadingFilename == filename;
-                      final subtitleParts = <String>[];
-                      if (info != null && info.sizeGb > 0) {
-                        subtitleParts
-                            .add('${info.sizeGb.toStringAsFixed(2)} GB');
-                      }
-                      if (info != null && info.minRamGb > 0) {
-                        subtitleParts.add('Min ${info.minRamGb} GB RAM');
-                      }
-
-                      return ListTile(
-                        dense: true,
-                        leading: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: isActive
-                                ? AppColors.green.withValues(alpha: 0.15)
-                                : isLoading
-                                    ? AppColors.orange.withValues(alpha: 0.15)
-                                    : context.bgHover,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: isLoading
-                              ? const Padding(
-                                  padding: EdgeInsets.all(8),
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppColors.orange,
-                                  ),
-                                )
-                              : Icon(
-                                  isActive
-                                      ? Icons.check_rounded
-                                      : Icons.smart_toy_outlined,
-                                  size: 16,
-                                  color: isActive
-                                      ? context.greenText
-                                      : context.textM,
-                                ),
-                        ),
-                        title: Text(
-                          info?.name ?? filename,
+                  child: isLoading
+                      ? Text(
+                          'Loading · $elapsed',
                           style: TextStyle(
-                            fontSize: 14,
-                            fontWeight:
-                                isActive ? FontWeight.w600 : FontWeight.w400,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            fontFamily: 'monospace',
                             color: context.text,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: subtitleParts.isNotEmpty
-                            ? Text(
-                                subtitleParts.join(' • '),
+                        )
+                      : loaded
+                          ? Text(
+                              _shortModelName(fname),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.text,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : RichText(
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              text: TextSpan(
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  color: context.textD,
+                                  fontSize: 12.5,
+                                  color: context.textM,
                                 ),
-                              )
-                            : null,
-                        trailing: isActive
-                            ? Text(
-                                'Active',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: context.greenText,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              )
-                            : isLoading
-                                ? Text(
-                                    elapsed,
+                                children: [
+                                  const TextSpan(text: 'OwnMind · '),
+                                  TextSpan(
+                                    text: 'Local',
                                     style: TextStyle(
-                                      fontSize: 11,
-                                      fontFamily: 'monospace',
-                                      color: context.orangeText,
                                       fontWeight: FontWeight.w600,
+                                      color: context.text,
+                                      decoration: TextDecoration.underline,
+                                      decorationColor: context.text.withValues(alpha: 0.35),
                                     ),
-                                  )
-                                : null,
-                        onTap: () {
-                          Navigator.pop(context);
-                          if (!isActive && !isLoading) {
-                            _modelCtrl.loadModel(filename);
-                          }
-                        },
-                      );
-                    }).toList(),
-                  ),
+                                  ),
+                                ],
+                              ),
+                            ),
                 ),
-                const SizedBox(height: 8),
               ],
-            );
-          }),
+            ),
+          ),
         ),
-      ),
-    );
+      );
+    });
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // DESKTOP LAYOUT — Sidebar + Top bar + Unified Loading Banner
+  // DESKTOP LAYOUT
   // ═══════════════════════════════════════════════════════════════
   Widget _buildDesktopLayout() {
     return Scaffold(
@@ -963,12 +848,12 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           if (_sidebarOpen)
             SizedBox(
-              width: 260,
+              width: 264,
               child: Container(
                 decoration: BoxDecoration(
                   color: context.bgSidebar,
                   border: Border(
-                    right: BorderSide(color: context.border, width: 0.5),
+                    right: BorderSide(color: context.border, width: 1),
                   ),
                 ),
                 child: ChatSidebar(
@@ -982,7 +867,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               children: [
                 _buildDesktopTopBar(),
-                _buildUnifiedLoadingBanner(),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 800),
+                  child: _buildUnifiedLoadingBanner(),
+                ),
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(
@@ -1000,171 +888,57 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildDesktopTopBar() {
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: context.bg,
-        border: Border(bottom: BorderSide(color: context.border, width: 0.5)),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
       child: Row(
         children: [
-          IconButton(
-            icon: Icon(
-              _sidebarOpen
-                  ? Icons.view_sidebar_rounded
-                  : Icons.view_sidebar_outlined,
-              size: 20,
-              color: context.textM,
-            ),
-            onPressed: () => setState(() => _sidebarOpen = !_sidebarOpen),
+          _topSquareButton(
+            context,
+            icon: _sidebarOpen
+                ? Icons.view_sidebar_rounded
+                : Icons.view_sidebar_outlined,
             tooltip: 'Toggle sidebar',
+            onTap: () => setState(() => _sidebarOpen = !_sidebarOpen),
           ),
-          const SizedBox(width: 8),
-
-          // Model selector dropdown — wrapped in Flexible to avoid RenderFlex overflow.
-          Flexible(
-            child: Obx(() {
-              final loaded = _llm.isLoaded.value;
-              final loadedName = _llm.loadedModelFilename;
-              final selectedName = _modelCtrl.selectedModelFilename.value;
-              final fname = loaded && loadedName.isNotEmpty
-                  ? loadedName
-                  : selectedName;
-              final info =
-                  fname != null ? _modelCtrl.getModelInfo(fname) : null;
-              final baseLabel = info?.name ?? (fname ?? 'Select Model');
-              final displayLabel = !loaded && fname != null
-                  ? '$baseLabel (unloaded)'
-                  : baseLabel;
-
-              return InkWell(
-                onTap: () => Get.toNamed('/models'),
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    color: context.bgHover.withValues(alpha: 0.5),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          displayLabel,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: loaded ? context.text : context.textM,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 20,
-                        color: context.textM,
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ),
-
           const SizedBox(width: 12),
-          const Spacer(),
-
-          // Engine status (single source of truth: LlmService)
+          Expanded(child: Center(child: _buildCenterStatusPill(isDesktop: true))),
+          const SizedBox(width: 12),
           Obx(() {
-            final isLoading = _llm.isLoadingModel.value;
-            final isLoaded = _llm.isLoaded.value;
-            final elapsed =
-                ModelController.formatElapsed(_llm.loadingElapsedSeconds.value);
+            final loaded = _llm.isLoaded.value && !_llm.isLoadingModel.value;
+            if (!loaded) {
+              return _topSquareButton(
+                context,
+                icon: Icons.edit_square,
+                tooltip: 'New Chat',
+                onTap: () => _chatCtrl.newChat(),
+              );
+            }
             return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: isLoading
-                        ? AppColors.orange
-                        : isLoaded
-                            ? AppColors.green
-                            : AppColors.red,
-                  ),
+                _topSquareButton(
+                  context,
+                  icon: Icons.eject_rounded,
+                  tooltip: 'Unload model',
+                  onTap: () => _modelCtrl.unloadCurrentModel(),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  isLoading
-                      ? 'Loading · $elapsed'
-                      : isLoaded
-                          ? 'Ready'
-                          : 'No Model',
-                  style: TextStyle(fontSize: 12, color: context.textD),
+                const SizedBox(width: 8),
+                _topSquareButton(
+                  context,
+                  icon: Icons.edit_square,
+                  tooltip: 'New Chat',
+                  onTap: () => _chatCtrl.newChat(),
                 ),
-                if (isLoaded && !isLoading) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: 'Unload model from memory',
-                    child: TextButton.icon(
-                      onPressed: () => _modelCtrl.unloadCurrentModel(),
-                      style: TextButton.styleFrom(
-                        foregroundColor: context.orangeText,
-                        minimumSize: const Size(0, 36),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      icon: const Icon(Icons.eject_rounded, size: 15),
-                      label:
-                          const Text('Unload', style: TextStyle(fontSize: 12)),
-                    ),
-                  ),
-                ],
-                if (_llm.isGenerating.value) ...[
-                  const SizedBox(width: 10),
-                  Text(
-                    '${_llm.tokensPerSecond.value.toStringAsFixed(1)} t/s',
-                    style: TextStyle(fontSize: 12, color: context.textM),
-                  ),
-                ],
               ],
             );
           }),
-
-          const SizedBox(width: 4),
-          Obx(
-            () => IconButton(
-              icon: Icon(
-                _themeCtrl.isDarkMode
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-                size: 20,
-                color: context.textM,
-              ),
-              onPressed: () => _themeCtrl.toggleTheme(),
-              tooltip: 'Toggle theme',
-            ),
-          ),
-          IconButton(
-            icon: Icon(Icons.settings_outlined, size: 20, color: context.textM),
-            onPressed: () => Get.toNamed('/settings'),
-            tooltip: 'Settings',
-          ),
         ],
       ),
     );
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // SHARED — Chat area used by both layouts
+  // SHARED — Chat area, Empty State & Floating Composer Card
   // ═══════════════════════════════════════════════════════════════
   Widget _buildChatArea() {
     return Column(
@@ -1190,7 +964,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             return ListView.builder(
               controller: _scrollController,
-              padding: const EdgeInsets.symmetric(vertical: 16),
+              padding: const EdgeInsets.symmetric(vertical: 12),
               itemCount: messages.length,
               itemBuilder: (context, index) {
                 final msg = messages[index];
@@ -1210,132 +984,371 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }),
         ),
-        _buildInputArea(),
+        _buildFloatingComposer(),
       ],
     );
   }
 
   Widget _buildWelcome() {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                gradient: AppColors.accentGradient,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: const Icon(
-                Icons.bolt_rounded,
-                size: 32,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 24),
+            const OwnMindLogo(size: 56),
+            const SizedBox(height: 20),
             Text(
-              'How can I help you?',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w600,
+              _timeGreeting(),
+              style: AppColors.serifStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w500,
                 color: context.text,
+                letterSpacing: -0.5,
               ),
+              textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 8),
-            Obx(
-              () => Text(
-                _llm.isLoaded.value
-                    ? 'Type a message below to get started.'
-                    : 'Load a model from the Models tab to begin chatting.',
-                style: TextStyle(fontSize: 14, color: context.textM),
-                textAlign: TextAlign.center,
-              ),
-            ),
+            const SizedBox(height: 10),
+            Obx(() {
+              final pack = _themeCtrl.facePack.value;
+              final loaded = _llm.isLoaded.value;
+              final profile = _llm.activeSpeedProfile.value;
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                decoration: BoxDecoration(
+                  color: context.bgPanel,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: context.border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OwnMindFace(
+                      size: 16,
+                      mood: loaded
+                          ? OwnMindFaceMood.idle
+                          : OwnMindFaceMood.sleepy,
+                      pack: pack,
+                      color: context.text,
+                      backgroundColor: context.bgCard,
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      loaded
+                          ? '${profile.displayName} · On-device'
+                          : 'Private · 100% on-device',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: context.textM,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+            const SizedBox(height: 24),
+            Obx(() {
+              final loaded = _llm.isLoaded.value;
+              final hasDownloaded = _modelCtrl.downloadedModels.isNotEmpty;
+
+              if (loaded) {
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final item in _starterPrompts)
+                      Material(
+                        color: context.bgCard,
+                        borderRadius: BorderRadius.circular(20),
+                        child: InkWell(
+                          onTap: () {
+                            _msgController.text = item.$2;
+                            _msgController.selection = TextSelection.collapsed(
+                              offset: _msgController.text.length,
+                            );
+                            _inputFocusNode.requestFocus();
+                          },
+                          borderRadius: BorderRadius.circular(20),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: context.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(item.$3, size: 15, color: context.textM),
+                                const SizedBox(width: 6),
+                                Text(
+                                  item.$1,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: context.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              }
+
+              if (!hasDownloaded) {
+                return ElevatedButton.icon(
+                  onPressed: () => _openModelsScreen(tab: 0),
+                  icon: const Icon(Icons.download_rounded, size: 17),
+                  label: const Text(
+                    'Download a fast <1 GB model',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.primaryFill,
+                    foregroundColor: context.onPrimaryFill,
+                    elevation: 0,
+                    minimumSize: const Size(0, 46),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                );
+              }
+
+              return ElevatedButton.icon(
+                onPressed: () => _showModelPicker(context),
+                icon: const Icon(Icons.layers_rounded, size: 17),
+                label: const Text(
+                  'Select a model to start',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: context.primaryFill,
+                  foregroundColor: context.onPrimaryFill,
+                  elevation: 0,
+                  minimumSize: const Size(0, 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                ),
+              );
+            }),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildInputArea() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+  /// Floating white rounded composer card matching the editorial reference.
+  Widget _buildFloatingComposer() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
       child: Container(
         decoration: BoxDecoration(
           color: context.bgInput,
-          border: Border.all(color: context.border),
           borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: context.border),
           boxShadow: [
             BoxShadow(
-              color:
-                  Colors.black.withValues(alpha: context.isDark ? 0.15 : 0.04),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
+              color: Colors.black.withValues(alpha: context.isDark ? 0.24 : 0.045),
+              blurRadius: 18,
+              offset: const Offset(0, 4),
             ),
           ],
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        padding: const EdgeInsets.fromLTRB(12, 6, 10, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: Focus(
-                focusNode: _inputFocusNode,
-                onKeyEvent: _handleInputKeyEvent,
-                child: Obx(() {
-                  final loaded = _llm.isLoaded.value;
-                  return TextField(
-                    controller: _msgController,
-                    maxLines: 5,
-                    minLines: 1,
-                    textInputAction: TextInputAction.newline,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: context.text,
-                      height: 1.4,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: loaded
-                          ? 'Ask anything...'
-                          : 'Load a model first to chat…',
-                      hintStyle: TextStyle(color: context.textD),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.fromLTRB(24, 14, 8, 14),
-                    ),
-                    onSubmitted: (_) => _send(),
-                  );
-                }),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 6, bottom: 4),
+            // Prompt text field
+            Focus(
+              focusNode: _inputFocusNode,
+              onKeyEvent: _handleInputKeyEvent,
               child: Obx(() {
-                final isGen = _chatCtrl.isGenerating.value;
-                final canSend = _llm.isLoaded.value && _hasInputText;
-                if (isGen) {
-                  return _circleButton(
-                    icon: Icons.stop_rounded,
-                    color: AppColors.redButtonFill,
-                    onTap: _chatCtrl.stopGeneration,
-                    tooltip: 'Stop generation',
-                  );
-                }
-                return _circleButton(
-                  icon: Icons.arrow_upward_rounded,
-                  color: canSend
-                      ? AppColors.accentButtonFill
-                      : context.border,
-                  iconColor: canSend ? Colors.white : context.textD,
-                  onTap: canSend ? _send : null,
-                  tooltip: !_llm.isLoaded.value
-                      ? 'Load a model first'
-                      : 'Send message',
+                final loaded = _llm.isLoaded.value;
+                return TextField(
+                  controller: _msgController,
+                  maxLines: 5,
+                  minLines: 1,
+                  textInputAction: TextInputAction.newline,
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: context.text,
+                    height: 1.45,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: loaded
+                        ? 'How can I help you today?'
+                        : 'Load a model to start chatting…',
+                    hintStyle: TextStyle(
+                      color: context.textD,
+                      fontSize: 14.5,
+                    ),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+                  ),
+                  onSubmitted: (_) => _send(),
                 );
               }),
+            ),
+
+            // Bottom toolbar row: `+` | model dropdown pill | speed/face icon | Send/Stop
+            Row(
+              children: [
+                // `+` quick actions button
+                Tooltip(
+                  message: 'Quick actions',
+                  child: Material(
+                    color: context.bgPanel,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      onTap: () => _showQuickActionsSheet(context),
+                      customBorder: const CircleBorder(),
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Icon(
+                          Icons.add_rounded,
+                          size: 20,
+                          color: context.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(width: 8),
+
+                // Model selector dropdown pill
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Obx(() {
+                      final loaded = _llm.isLoaded.value;
+                      final fname = _llm.loadedModelFilename.isNotEmpty
+                          ? _llm.loadedModelFilename
+                          : _modelCtrl.selectedModelFilename.value;
+                      final label = _shortModelName(fname);
+
+                      return Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(18),
+                        child: InkWell(
+                          onTap: () => _showModelPicker(context),
+                          borderRadius: BorderRadius.circular(18),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: loaded
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: loaded
+                                          ? context.text
+                                          : context.textM,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: context.textM,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+
+                // Quick speed profile button
+                Tooltip(
+                  message: 'Speed profile',
+                  child: InkWell(
+                    onTap: () => _showSpeedProfileSheet(context),
+                    borderRadius: BorderRadius.circular(20),
+                    child: SizedBox(
+                      width: 38,
+                      height: 38,
+                      child: Center(
+                        child: Icon(
+                          Icons.bolt_rounded,
+                          size: 19,
+                          color: context.textM,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(width: 6),
+
+                // Crisp circular monochrome Send / Stop button
+                Obx(() {
+                  final isGen = _chatCtrl.isGenerating.value;
+                  final loaded = _llm.isLoaded.value;
+                  final canSend = loaded && _hasInputText;
+
+                  if (isGen) {
+                    return _circleButton(
+                      icon: Icons.stop_rounded,
+                      color: context.primaryFill,
+                      iconColor: context.onPrimaryFill,
+                      onTap: _chatCtrl.stopGeneration,
+                      tooltip: 'Stop generation',
+                    );
+                  }
+                  return _circleButton(
+                    icon: canSend
+                        ? Icons.arrow_upward_rounded
+                        : Icons.graphic_eq_rounded,
+                    color: canSend
+                        ? context.primaryFill
+                        : loaded
+                            ? context.primaryFill
+                            : context.bgHover,
+                    iconColor: canSend || loaded
+                        ? context.onPrimaryFill
+                        : context.textD,
+                    onTap: canSend
+                        ? _send
+                        : loaded
+                            ? () => _inputFocusNode.requestFocus()
+                            : () => _showModelPicker(context),
+                    tooltip: canSend
+                        ? 'Send message'
+                        : loaded
+                            ? 'Type a prompt'
+                            : 'Select a model first',
+                  );
+                }),
+              ],
             ),
           ],
         ),
@@ -1346,7 +1359,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _circleButton({
     required IconData icon,
     required Color color,
-    Color iconColor = Colors.white,
+    required Color iconColor,
     required VoidCallback? onTap,
     required String tooltip,
   }) {
@@ -1359,10 +1372,482 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Icon(icon, size: 20, color: iconColor),
+            width: 40,
+            height: 40,
+            child: Icon(icon, size: 19, color: iconColor),
           ),
+        ),
+      ),
+    );
+  }
+
+  void _showQuickActionsSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: context.border,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              _sheetTile(
+                context,
+                icon: Icons.layers_outlined,
+                title: 'Load Model',
+                subtitle: 'Pick a downloaded local GGUF',
+                onTap: () {
+                  Navigator.pop(context);
+                  _showModelPicker(context);
+                },
+              ),
+              _sheetTile(
+                context,
+                icon: Icons.travel_explore_rounded,
+                title: 'Browse Hugging Face Hub',
+                subtitle: 'Discover & download GGUF models',
+                onTap: () {
+                  Navigator.pop(context);
+                  _openModelsScreen(tab: 1);
+                },
+              ),
+              _sheetTile(
+                context,
+                icon: Icons.bolt_rounded,
+                title: 'Speed Profile',
+                subtitle: _llm.activeSpeedProfile.value.displayName,
+                onTap: () {
+                  Navigator.pop(context);
+                  _showSpeedProfileSheet(context);
+                },
+              ),
+              _sheetTile(
+                context,
+                icon: Icons.edit_square,
+                title: 'New Chat',
+                subtitle: 'Start a fresh conversation',
+                onTap: () {
+                  Navigator.pop(context);
+                  _chatCtrl.newChat();
+                },
+              ),
+              if (_chatCtrl.activeChat != null &&
+                  _chatCtrl.activeChat!.messages.isNotEmpty)
+                _sheetTile(
+                  context,
+                  icon: Icons.delete_outline_rounded,
+                  title: 'Clear Current Chat',
+                  subtitle: 'Remove this conversation',
+                  isDanger: true,
+                  onTap: () {
+                    final id = _chatCtrl.activeChatId.value;
+                    Navigator.pop(context);
+                    if (id != null && id.isNotEmpty) {
+                      _chatCtrl.deleteChat(id);
+                    }
+                    _chatCtrl.newChat();
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSpeedProfileSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Obx(() {
+            final current = _llm.activeSpeedProfile.value;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: context.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  'Speed Profile',
+                  style: AppColors.serifStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    color: context.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Real llamadart 0.6.10 presets · KV Prefix Reuse enabled.',
+                  style: TextStyle(fontSize: 12, color: context.textM),
+                ),
+                const SizedBox(height: 12),
+                for (final profile in SpeedProfile.values)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      color: profile == current
+                          ? context.bgPanel
+                          : context.bgCard,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        onTap: () {
+                          _llm.setSpeedProfile(profile);
+                          Navigator.pop(context);
+                        },
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: profile == current
+                                  ? context.text
+                                  : context.border,
+                              width: profile == current ? 1.3 : 1.0,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      profile.displayName,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: context.text,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      profile.description,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: context.textM,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (profile == current)
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 20,
+                                  color: context.text,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _sheetTile(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    bool isDanger = false,
+  }) {
+    final fg = isDanger ? context.redText : context.text;
+    return ListTile(
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: context.bgPanel,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: context.border),
+        ),
+        child: Icon(icon, size: 19, color: fg),
+      ),
+      title: Text(
+        title,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: fg,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: TextStyle(fontSize: 12, color: context.textD),
+      ),
+      onTap: onTap,
+    );
+  }
+
+  void _showModelPicker(BuildContext context) {
+    if (_modelCtrl.downloadedModels.isEmpty) {
+      _openModelsScreen(tab: 0);
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Obx(() {
+            final downloaded = _modelCtrl.downloadedModels;
+            final loadedFilename = _llm.loadedModelFilename;
+            final isAnyLoaded = _llm.isLoaded.value;
+            final isAnyLoading = _llm.isLoadingModel.value;
+            final loadingFilename = _llm.loadingModelFilename.value;
+            final elapsed = ModelController.formatElapsed(
+              _llm.loadingElapsedSeconds.value,
+            );
+            final facePack = _themeCtrl.facePack.value;
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: context.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Select Model',
+                        style: AppColors.serifStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          color: context.text,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (isAnyLoaded)
+                        TextButton.icon(
+                          onPressed: () {
+                            _modelCtrl.unloadCurrentModel();
+                            Navigator.pop(context);
+                          },
+                          icon: Icon(
+                            Icons.eject_rounded,
+                            size: 16,
+                            color: context.orangeText,
+                          ),
+                          label: Text(
+                            'Unload',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: context.orangeText,
+                            ),
+                          ),
+                        ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _openModelsScreen(tab: 1);
+                        },
+                        child: Text(
+                          'Open HF Hub',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: context.text,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    children: downloaded.map((filename) {
+                      final info = _modelCtrl.getModelInfo(filename);
+                      final isActive =
+                          isAnyLoaded && loadedFilename == filename;
+                      final isLoading =
+                          isAnyLoading && loadingFilename == filename;
+                      final isUnder1Gb = info != null && info.isUnder1Gb;
+                      final subtitleParts = <String>[];
+                      if (info != null && info.sizeGb > 0) {
+                        subtitleParts.add(
+                          info.sizeGb < 1.0
+                              ? '${(info.sizeGb * 1000).round()} MB'
+                              : '${info.sizeGb.toStringAsFixed(2)} GB',
+                        );
+                      }
+                      if (info != null && info.minRamGb > 0) {
+                        subtitleParts.add('${info.minRamGb} GB RAM');
+                      }
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: isActive ? context.bgPanel : context.bgCard,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isActive ? context.text : context.border,
+                            width: isActive ? 1.2 : 1.0,
+                          ),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          leading: SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: Center(
+                              child: isLoading
+                                  ? OwnMindFace(
+                                      size: 18,
+                                      mood: OwnMindFaceMood.loading,
+                                      pack: facePack,
+                                      color: context.text,
+                                      backgroundColor: context.bgCard,
+                                    )
+                                  : isActive
+                                      ? Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 20,
+                                          color: context.greenText,
+                                        )
+                                      : Icon(
+                                          Icons.memory_rounded,
+                                          size: 18,
+                                          color: context.textM,
+                                        ),
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  info?.name ?? filename,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: isActive
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: context.text,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (isUnder1Gb) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: context.bgHover,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    '<1 GB',
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: context.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          subtitle: subtitleParts.isNotEmpty
+                              ? Text(
+                                  subtitleParts.join(' · '),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: context.textD,
+                                  ),
+                                )
+                              : null,
+                          trailing: isActive
+                              ? Text(
+                                  'Active',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: context.greenText,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                )
+                              : isLoading
+                                  ? Text(
+                                      elapsed,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontFamily: 'monospace',
+                                        color: context.text,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    )
+                                  : null,
+                          onTap: () {
+                            Navigator.pop(context);
+                            if (!isActive && !isLoading) {
+                              _modelCtrl.loadModel(filename);
+                            }
+                          },
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            );
+          }),
         ),
       ),
     );

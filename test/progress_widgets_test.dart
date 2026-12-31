@@ -140,11 +140,11 @@ void main() {
     final bar = tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator));
     expect(bar.value, isNull);
     expect(find.text('01:05'), findsOneWidget);
-    expect(find.text('Stop'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
     expect(find.text('GPU load failed — falling back to CPU (safe mode).'), findsOneWidget);
     expect(find.text('Taking longer than expected (>60s).'), findsOneWidget);
 
-    await tester.tap(find.text('Stop'));
+    await tester.tap(find.text('Cancel'));
     expect(cancelled, isTrue);
 
     await tester.tap(find.text('Keep Waiting'));
@@ -152,6 +152,31 @@ void main() {
 
     await tester.tap(find.text('Try Edge (CPU)'));
     expect(triedEdge, isTrue);
+
+    // Non-stalled loading state shows Stop action button.
+    cancelled = false;
+    await tester.pumpWidget(wrap(
+      ModelCard(
+        model: sampleModel(),
+        isDownloaded: true,
+        isCurrentlyDownloading: false,
+        isLoaded: false,
+        isLoadingModel: true,
+        loadingStage: LoadStage.loadingWeights,
+        loadingStatusMsg: 'Loading weights...',
+        loadingElapsedSeconds: 12,
+        isLoadingIndeterminate: true,
+        isLoadingStalled: false,
+        onDownload: () {},
+        onCancelDownload: () {},
+        onLoad: () {},
+        onDelete: () {},
+        onCancelLoad: () => cancelled = true,
+      ),
+    ));
+    expect(find.text('00:12'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    expect(cancelled, isTrue);
   });
 
   testWidgets('ModelCard renders dismissible error banner',
@@ -186,7 +211,7 @@ void main() {
     expect(retried, isTrue);
   });
 
-  testWidgets('ChatBubble light-mode fenced code block uses light surface #F1F5F9',
+  testWidgets('ChatBubble light-mode fenced code block uses warm alabaster surface #F1F0EC',
       (WidgetTester tester) async {
     final msg = MessageModel(
       role: MessageRole.assistant,
@@ -198,7 +223,7 @@ void main() {
     final md = tester.widget<MarkdownBody>(find.byType(MarkdownBody));
     final deco = md.styleSheet?.codeblockDecoration as BoxDecoration?;
     expect(deco, isNotNull);
-    expect(deco!.color, const Color(0xFFF1F5F9));
+    expect(deco!.color, const Color(0xFFF1F0EC));
     expect(deco.color, isNot(const Color(0xFF1E1E2E)));
   });
 }

@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:percent_indicator/linear_percent_indicator.dart';
 
+import '../controllers/theme_controller.dart';
 import '../models/ai_model_info.dart';
 import '../models/download_state.dart';
 import '../routes/app_routes.dart';
 import '../services/inference/inference_engine.dart';
 import '../theme/app_colors.dart';
+import 'ownmind_face.dart';
 
 class ModelCard extends StatelessWidget {
   final AiModelInfo model;
@@ -71,8 +73,25 @@ class ModelCard extends StatelessWidget {
   }
 
   String get _sizeLabel {
+    final bytes = model.sizeBytes;
+    if (bytes != null && bytes > 0) {
+      if (bytes < 1000000000) {
+        return '${(bytes / 1000000.0).toStringAsFixed(0)} MB';
+      }
+      return '${(bytes / 1000000000.0).toStringAsFixed(2)} GB';
+    }
     if (model.sizeGb <= 0) return 'Unknown size';
+    if (model.sizeGb < 1.0) {
+      return '${(model.sizeGb * 1000).round()} MB';
+    }
     return '${model.sizeGb.toStringAsFixed(2)} GB';
+  }
+
+  OwnMindFacePack _currentFacePack() {
+    if (Get.isRegistered<ThemeController>()) {
+      return Get.find<ThemeController>().facePack.value;
+    }
+    return OwnMindFacePack.capsule;
   }
 
   @override
@@ -80,46 +99,52 @@ class ModelCard extends StatelessWidget {
     final orangeInk = context.orangeText;
     final greenInk = context.greenText;
     final hasError = errorMessage != null && errorMessage!.isNotEmpty;
+    final quantLabel = (model.quant != null && model.quant!.isNotEmpty)
+        ? model.quant!
+        : (inspection?.quantizationLabel ?? '');
+    final hasSha256 = model.sha256 != null && model.sha256!.isNotEmpty;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: isLoaded
-            ? AppColors.accent.withValues(alpha: 0.05)
-            : context.bgPanel,
-        borderRadius: BorderRadius.circular(12),
+        color: context.bgCard,
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: hasError
-              ? AppColors.red.withValues(alpha: 0.5)
+              ? AppColors.red.withValues(alpha: 0.45)
               : isLoaded
-                  ? AppColors.accent.withValues(alpha: 0.5)
-                  : isLoadingModel
-                      ? AppColors.orange.withValues(alpha: 0.5)
-                      : isCurrentlyDownloading
-                          ? AppColors.orange.withValues(alpha: 0.4)
-                          : context.border,
+                  ? AppColors.green.withValues(alpha: 0.5)
+                  : (isLoadingModel || isCurrentlyDownloading)
+                      ? context.text.withValues(alpha: 0.35)
+                      : context.border,
+          width: isLoaded ? 1.2 : 1.0,
         ),
+        boxShadow: context.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.025),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Header row ────────────────────────────────────────
+            // ── Badges row ────────────────────────────────────────
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
-                _labelBadge(context, model.label, model.isUncensored),
-                if (model.badge.isNotEmpty) _accentBadge(context, model.badge),
-                if (inspection != null)
-                  _inspectionBadge(context, inspection!),
                 if (isLoaded)
                   _statusBadge(
-                    'LOADED',
+                    'ACTIVE',
                     AppColors.green,
                     greenInk,
-                    Icons.check_circle,
+                    Icons.check_circle_rounded,
                   ),
                 if (isLoadingModel)
                   _statusBadge(
@@ -143,6 +168,26 @@ class ModelCard extends StatelessWidget {
                         ? Icons.verified_user_outlined
                         : Icons.downloading_rounded,
                   ),
+                if (model.sizeGb > 0 && model.isUnder1Gb)
+                  _neutralPill(context, '< 1 GB', strong: true),
+                if (model.isUncensored)
+                  _semanticBadge(
+                    context,
+                    'UNCENSORED',
+                    AppColors.red,
+                    context.redText,
+                  ),
+                if (model.isCoding)
+                  _neutralPill(context, 'CODING'),
+                if (quantLabel.isNotEmpty)
+                  _neutralPill(context, quantLabel),
+                if (model.badge.isNotEmpty &&
+                    !model.badge.contains('<1 GB') &&
+                    model.badge != 'UNCENSORED' &&
+                    model.badge != quantLabel)
+                  _neutralPill(context, model.badge),
+                if (inspection != null)
+                  _inspectionBadge(context, inspection!),
               ],
             ),
 
@@ -152,57 +197,55 @@ class ModelCard extends StatelessWidget {
             Text(
               model.name,
               style: TextStyle(
-                fontSize: 16,
+                fontSize: 15.5,
                 fontWeight: FontWeight.w600,
                 color: context.text,
+                letterSpacing: -0.2,
               ),
             ),
 
-            const SizedBox(height: 6),
+            if (model.repoId != null && model.repoId!.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                model.repoId!,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: context.textD,
+                  fontFamily: 'monospace',
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
 
-            // ── Size and RAM ──────────────────────────────────────
+            const SizedBox(height: 8),
+
+            // ── Metadata row ──────────────────────────────────────
             Wrap(
               spacing: 12,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.storage_rounded, size: 14, color: context.textD),
-                    const SizedBox(width: 4),
-                    Text(
-                      _sizeLabel,
-                      style: TextStyle(fontSize: 12, color: context.textM),
-                    ),
-                  ],
-                ),
+                _metaItem(context, Icons.storage_rounded, _sizeLabel),
                 if (model.minRamGb > 0)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.memory_rounded, size: 14, color: context.textD),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Min ${model.minRamGb} GB RAM',
-                        style: TextStyle(fontSize: 12, color: context.textM),
-                      ),
-                    ],
+                  _metaItem(
+                    context,
+                    Icons.memory_rounded,
+                    '${model.minRamGb} GB RAM',
+                  ),
+                if (hasSha256)
+                  _metaItem(
+                    context,
+                    Icons.verified_user_outlined,
+                    'sha256 verified',
+                    color: greenInk,
                   ),
                 if (isDownloaded && !isCurrentlyDownloading)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.check_circle_rounded, size: 14, color: greenInk),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Downloaded',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: greenInk,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
+                  _metaItem(
+                    context,
+                    Icons.check_circle_outline_rounded,
+                    'Downloaded',
+                    color: greenInk,
                   ),
               ],
             ),
@@ -213,18 +256,18 @@ class ModelCard extends StatelessWidget {
               _buildErrorBanner(context, errorMessage!),
             ],
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
             // ── Loading progress ──────────────────────────────────
             if (isLoadingModel) ...[
               _buildLoadingProgress(context),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
             ],
 
             // ── Download progress with honest phases ──────────────
             if (isCurrentlyDownloading) ...[
               _buildDownloadProgress(context, downloadState),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
             ],
 
             // ── Action buttons ────────────────────────────────────
@@ -236,14 +279,38 @@ class ModelCard extends StatelessWidget {
     );
   }
 
+  Widget _metaItem(
+    BuildContext context,
+    IconData icon,
+    String text, {
+    Color? color,
+  }) {
+    final fg = color ?? context.textM;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13.5, color: color ?? context.textD),
+        const SizedBox(width: 4),
+        Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            color: fg,
+            fontWeight: color != null ? FontWeight.w500 : FontWeight.w400,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildErrorBanner(BuildContext context, String message) {
     final redInk = context.redText;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: AppColors.red.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.red.withValues(alpha: 0.35)),
+        color: AppColors.red.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.red.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -267,8 +334,10 @@ class ModelCard extends StatelessWidget {
                 IconButton(
                   tooltip: 'Dismiss error',
                   onPressed: onDismissError,
-                  icon: Icon(Icons.close_rounded, size: 16, color: context.textM),
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  icon:
+                      Icon(Icons.close_rounded, size: 16, color: context.textM),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   padding: EdgeInsets.zero,
                 ),
             ],
@@ -282,7 +351,7 @@ class ModelCard extends StatelessWidget {
                 onPressed: isDownloaded ? onLoad : onDownload,
                 style: TextButton.styleFrom(
                   foregroundColor: redInk,
-                  minimumSize: const Size(48, 36),
+                  minimumSize: const Size(48, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
                 icon: const Icon(Icons.refresh_rounded, size: 15),
@@ -292,7 +361,7 @@ class ModelCard extends StatelessWidget {
                 onPressed: () => Get.toNamed(AppRoutes.logs),
                 style: TextButton.styleFrom(
                   foregroundColor: context.textM,
-                  minimumSize: const Size(48, 36),
+                  minimumSize: const Size(48, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
                 icon: const Icon(Icons.article_outlined, size: 15),
@@ -313,55 +382,78 @@ class ModelCard extends StatelessWidget {
         ? loadingStatusMsg
         : _defaultStageLabel(loadingStage);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Honest progress bar: indeterminate when native backend has no %
-        ClipRRect(
-          borderRadius: BorderRadius.circular(3),
-          child: LinearProgressIndicator(
-            value: showIndeterminate ? null : loadingProgress.clamp(0.0, 1.0),
-            minHeight: 6,
-            backgroundColor: context.border,
-            valueColor: const AlwaysStoppedAnimation(AppColors.orange),
-          ),
-        ),
-        const SizedBox(height: 10),
-
-        // Status row
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.orange.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(6),
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.bgPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              OwnMindFace(
+                size: 20,
+                mood: OwnMindFaceMood.loading,
+                pack: _currentFacePack(),
+                color: context.text,
+                backgroundColor: context.bgCard,
+                borderColor: context.text.withValues(alpha: 0.72),
               ),
-              child: Text(
-                elapsedText,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFamily: 'monospace',
-                  color: orangeInk,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  stageText,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: context.text,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 2,
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                stageText,
-                style: TextStyle(fontSize: 12, color: context.textM),
-                overflow: TextOverflow.ellipsis,
-                maxLines: 2,
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: context.bgCard,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: context.border),
+                ),
+                child: Text(
+                  elapsedText,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                    color: context.text,
+                  ),
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: showIndeterminate ? null : loadingProgress.clamp(0.0, 1.0),
+              minHeight: 4,
+              backgroundColor: context.border,
+              valueColor: AlwaysStoppedAnimation(context.primaryFill),
             ),
-            if (onCancelLoad != null)
-              TextButton.icon(
+          ),
+          if (onCancelLoad != null && !isLoadingStalled) ...[
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
                 onPressed: onCancelLoad,
                 style: TextButton.styleFrom(
                   foregroundColor: context.redText,
-                  minimumSize: const Size(64, 44),
+                  minimumSize: const Size(64, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
                 icon: const Icon(Icons.stop_circle_outlined, size: 16),
@@ -370,105 +462,110 @@ class ModelCard extends StatelessWidget {
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
+            ),
           ],
-        ),
-
-        if (usedCpuFallback || loadingStage == LoadStage.fallingBackToCpu) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(Icons.info_outline_rounded, size: 14, color: orangeInk),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'GPU load failed — falling back to CPU (safe mode).',
-                  style: TextStyle(fontSize: 11, color: orangeInk),
-                ),
-              ),
-            ],
-          ),
-        ],
-
-        if (loadingElapsedSeconds >= 20 && !isLoadingStalled) ...[
-          const SizedBox(height: 6),
-          Text(
-            'Large models can take 30–90 seconds on mobile RAM.',
-            style: TextStyle(
-              fontSize: 11,
-              color: context.textD,
-              fontStyle: FontStyle.italic,
-            ),
-          ),
-        ],
-
-        if (isLoadingStalled) ...[
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppColors.orange.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.orange.withValues(alpha: 0.4)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          if (usedCpuFallback || loadingStage == LoadStage.fallingBackToCpu) ...[
+            const SizedBox(height: 6),
+            Row(
               children: [
-                Text(
-                  'Taking longer than expected (>60s).',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: orangeInk,
+                Icon(Icons.info_outline_rounded, size: 14, color: orangeInk),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'GPU load failed — falling back to CPU (safe mode).',
+                    style: TextStyle(fontSize: 11, color: orangeInk),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (onKeepWaiting != null)
-                      OutlinedButton(
-                        onPressed: onKeepWaiting,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 36),
-                          foregroundColor: context.text,
-                          side: BorderSide(color: context.border),
-                        ),
-                        child: const Text('Keep Waiting',
-                            style: TextStyle(fontSize: 12)),
-                      ),
-                    if (onCancelLoad != null)
-                      OutlinedButton(
-                        onPressed: onCancelLoad,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 36),
-                          foregroundColor: context.redText,
-                          side: BorderSide(
-                            color: AppColors.red.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: const Text('Cancel',
-                            style: TextStyle(fontSize: 12)),
-                      ),
-                    if (onTryEdge != null)
-                      ElevatedButton(
-                        onPressed: onTryEdge,
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(0, 36),
-                          backgroundColor: AppColors.orange,
-                          foregroundColor: AppColors.onOrange,
-                          elevation: 0,
-                        ),
-                        child: const Text('Try Edge (CPU)',
-                            style: TextStyle(fontSize: 12)),
-                      ),
-                  ],
                 ),
               ],
             ),
-          ),
+          ],
+          if (loadingElapsedSeconds >= 20 && !isLoadingStalled) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Large models can take 30–90 seconds on mobile RAM.',
+              style: TextStyle(
+                fontSize: 11,
+                color: context.textD,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ],
+          if (isLoadingStalled) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.orange.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border:
+                    Border.all(color: AppColors.orange.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Taking longer than expected (>60s).',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: orangeInk,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (onKeepWaiting != null)
+                        OutlinedButton(
+                          onPressed: onKeepWaiting,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 40),
+                            foregroundColor: context.text,
+                            side: BorderSide(color: context.border),
+                          ),
+                          child: const Text(
+                            'Keep Waiting',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      if (onCancelLoad != null)
+                        OutlinedButton(
+                          onPressed: onCancelLoad,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 40),
+                            foregroundColor: context.redText,
+                            side: BorderSide(
+                              color: AppColors.red.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: const Text(
+                            'Cancel',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      if (onTryEdge != null)
+                        ElevatedButton(
+                          onPressed: onTryEdge,
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 40),
+                            backgroundColor: context.primaryFill,
+                            foregroundColor: context.onPrimaryFill,
+                            elevation: 0,
+                          ),
+                          child: const Text(
+                            'Try Edge (CPU)',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -488,9 +585,6 @@ class ModelCard extends StatelessWidget {
   }
 
   Widget _buildDownloadProgress(BuildContext context, DownloadState? ds) {
-    final accentInk = context.accentText;
-
-    // Handle null downloadState or indeterminate phases honestly.
     final isConnecting = ds == null || ds.isConnecting;
     final isResuming = ds != null && ds.isResuming;
     final isVerifying = ds != null && ds.isVerifying;
@@ -501,40 +595,113 @@ class ModelCard extends StatelessWidget {
           : isResuming
               ? 'Resuming download…'
               : 'Connecting…';
-      return Column(
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: context.bgPanel,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: context.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: null,
+                minHeight: 4,
+                backgroundColor: context.border,
+                valueColor: AlwaysStoppedAnimation(context.primaryFill),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation(context.primaryFill),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    phaseText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: context.text,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: onCancelDownload,
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.redText,
+                    minimumSize: const Size(64, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.bgPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.border),
+      ),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: null,
-              minHeight: 6,
-              backgroundColor: context.border,
-              valueColor: const AlwaysStoppedAnimation(AppColors.accent),
-            ),
+          LinearPercentIndicator(
+            lineHeight: 5,
+            percent: ds.progress.clamp(0.0, 1.0),
+            backgroundColor: context.border,
+            progressColor: context.primaryFill,
+            barRadius: const Radius.circular(3),
+            padding: EdgeInsets.zero,
+            animation: false,
           ),
           const SizedBox(height: 8),
           Row(
             children: [
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation(AppColors.accent),
+              Text(
+                '${ds.percent.toStringAsFixed(1)}%',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'monospace',
+                  color: context.text,
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: context.bgCard,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: context.border),
+                ),
                 child: Text(
-                  phaseText,
+                  ds.speedStr,
                   style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: accentInk,
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: context.textM,
                   ),
                 ),
               ),
+              const Spacer(),
               TextButton.icon(
                 onPressed: onCancelDownload,
                 style: TextButton.styleFrom(
@@ -547,87 +714,29 @@ class ModelCard extends StatelessWidget {
               ),
             ],
           ),
-        ],
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Determinate download bar
-        LinearPercentIndicator(
-          lineHeight: 6,
-          percent: ds.progress.clamp(0.0, 1.0),
-          backgroundColor: context.border,
-          linearGradient: const LinearGradient(
-            colors: [AppColors.accent, Color(0xFF8B5CF6)],
+          const SizedBox(height: 2),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              Text(
+                '${ds.downloadedStr} / ${ds.totalStr}',
+                style: TextStyle(fontSize: 11.5, color: context.textM),
+              ),
+              if (ds.totalBytes > ds.receivedBytes)
+                Text(
+                  '${ds.remainingStr} left',
+                  style: TextStyle(fontSize: 11.5, color: context.textD),
+                ),
+              if (ds.speedBytesPerSec > 0 && ds.totalBytes > ds.receivedBytes)
+                Text(
+                  'ETA ${ds.etaStr}',
+                  style: TextStyle(fontSize: 11.5, color: context.textD),
+                ),
+            ],
           ),
-          barRadius: const Radius.circular(3),
-          padding: EdgeInsets.zero,
-          animation: false,
-        ),
-        const SizedBox(height: 8),
-
-        // Stats row
-        Row(
-          children: [
-            Text(
-              '${ds.percent.toStringAsFixed(1)}%',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: accentInk,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppColors.accent.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                '⚡ ${ds.speedStr}',
-                style: TextStyle(fontSize: 11, color: accentInk),
-              ),
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: onCancelDownload,
-              style: TextButton.styleFrom(
-                foregroundColor: context.redText,
-                minimumSize: const Size(64, 44),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              icon: const Icon(Icons.close_rounded, size: 16),
-              label: const Text('Cancel', style: TextStyle(fontSize: 12)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-
-        // Stats detail row
-        Wrap(
-          spacing: 12,
-          runSpacing: 4,
-          children: [
-            Text(
-              '${ds.downloadedStr} / ${ds.totalStr}',
-              style: TextStyle(fontSize: 11, color: context.textM),
-            ),
-            if (ds.totalBytes > ds.receivedBytes)
-              Text(
-                '${ds.remainingStr} left',
-                style: TextStyle(fontSize: 11, color: context.textD),
-              ),
-            if (ds.speedBytesPerSec > 0 && ds.totalBytes > ds.receivedBytes)
-              Text(
-                'ETA: ${ds.etaStr}',
-                style: TextStyle(fontSize: 11, color: context.textD),
-              ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -649,20 +758,18 @@ class ModelCard extends StatelessWidget {
           Expanded(
             child: ElevatedButton.icon(
               onPressed: onDownload,
-              icon: const Icon(Icons.download_rounded, size: 16),
+              icon: const Icon(Icons.download_rounded, size: 17),
               label: Text(
-                model.sizeGb > 0
-                    ? 'Download (${model.sizeGb.toStringAsFixed(2)} GB)'
-                    : 'Download',
+                model.sizeGb > 0 ? 'Download ($_sizeLabel)' : 'Download',
+                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor:
-                    context.isDark ? context.text : AppColors.accentButtonFill,
-                foregroundColor: context.isDark ? context.bg : Colors.white,
+                backgroundColor: context.primaryFill,
+                foregroundColor: context.onPrimaryFill,
                 elevation: 0,
                 minimumSize: const Size(0, 44),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
             ),
@@ -672,20 +779,22 @@ class ModelCard extends StatelessWidget {
             removeIcon,
           ],
         ],
-
         if (isDownloaded && !isLoaded) ...[
           Expanded(
             child: ElevatedButton.icon(
               onPressed: onLoad,
-              icon: const Icon(Icons.play_arrow_rounded, size: 18),
-              label: const Text('Load Model'),
+              icon: const Icon(Icons.play_arrow_rounded, size: 19),
+              label: const Text(
+                'Load Model',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.greenButtonFill,
-                foregroundColor: Colors.white,
+                backgroundColor: context.primaryFill,
+                foregroundColor: context.onPrimaryFill,
                 elevation: 0,
                 minimumSize: const Size(0, 44),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
             ),
@@ -702,18 +811,20 @@ class ModelCard extends StatelessWidget {
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             ),
         ],
-
         if (isDownloaded && isLoaded) ...[
           Expanded(
             child: OutlinedButton.icon(
               onPressed: null,
               icon: Icon(Icons.check_circle_rounded, size: 16, color: greenInk),
-              label: Text('Active', style: TextStyle(color: greenInk)),
+              label: Text(
+                'Active in memory',
+                style: TextStyle(color: greenInk, fontWeight: FontWeight.w600),
+              ),
               style: OutlinedButton.styleFrom(
-                side: BorderSide(color: greenInk),
+                side: BorderSide(color: AppColors.green.withValues(alpha: 0.5)),
                 minimumSize: const Size(0, 44),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
             ),
@@ -723,14 +834,18 @@ class ModelCard extends StatelessWidget {
             Tooltip(
               message: 'Unload model from memory',
               child: Material(
-                color: AppColors.orange.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(8),
+                color: context.bgPanel,
+                borderRadius: BorderRadius.circular(12),
                 child: InkWell(
                   onTap: onUnload,
-                  borderRadius: BorderRadius.circular(8),
-                  child: SizedBox(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
                     width: 44,
                     height: 44,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: context.border),
+                    ),
                     child: Center(
                       child: Icon(
                         Icons.eject_rounded,
@@ -751,40 +866,49 @@ class ModelCard extends StatelessWidget {
     );
   }
 
-  Widget _labelBadge(BuildContext context, String label, bool isUncensored) {
-    final bg = isUncensored ? AppColors.uncensored : AppColors.standard;
-    final fg = isUncensored ? context.uncensoredText : context.standardText;
+  Widget _neutralPill(
+    BuildContext context,
+    String text, {
+    bool strong = false,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: bg.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4),
+        color: strong ? context.bgHover : context.bgPanel,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: context.borderFaint),
       ),
       child: Text(
-        label,
+        text,
         style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          color: fg,
-          letterSpacing: 0.5,
+          fontSize: 10.5,
+          fontWeight: strong ? FontWeight.w700 : FontWeight.w600,
+          color: strong ? context.text : context.textM,
+          letterSpacing: 0.2,
         ),
       ),
     );
   }
 
-  Widget _accentBadge(BuildContext context, String text) {
+  Widget _semanticBadge(
+    BuildContext context,
+    String text,
+    Color base,
+    Color fg,
+  ) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: AppColors.accent.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4),
+        color: base.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-          color: context.accentText,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: fg,
+          letterSpacing: 0.4,
         ),
       ),
     );
@@ -807,22 +931,13 @@ class ModelCard extends StatelessWidget {
             ? context.orangeText
             : context.greenText;
     final quant = insp.quantizationLabel != null
-        ? ' • ${insp.quantizationLabel}'
+        ? ' · ${insp.quantizationLabel}'
         : '';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        '${insp.compatibility.text}$quant',
-        style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-      ),
+    return _semanticBadge(
+      context,
+      '${insp.compatibility.text}$quant',
+      bg,
+      fg,
     );
   }
 
@@ -835,8 +950,8 @@ class ModelCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: bgBase.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4),
+        color: bgBase.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -846,9 +961,10 @@ class ModelCard extends StatelessWidget {
           Text(
             text,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 10.5,
               fontWeight: FontWeight.w700,
               color: fgColor,
+              letterSpacing: 0.3,
             ),
           ),
         ],
